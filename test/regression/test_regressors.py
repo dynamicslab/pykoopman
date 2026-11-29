@@ -1,6 +1,8 @@
 """Tests for pykoopman.regression objects and methods."""
 from __future__ import annotations
 
+import pickle
+
 import numpy as np
 import pykoopman as pk
 import pytest
@@ -115,6 +117,34 @@ def test_fit_nndmd_regressor(data_xy, regressor):
     """test if using nndmd regressor alone will run the fit without error"""
     x, y = data_xy
     regressor.fit(x, y)
+
+
+@pytest.mark.parametrize("lbfgs", [True, False], ids=["lbfgs", "adam"])
+def test_nndmd_pickle_roundtrip(lbfgs, tmp_path):
+    """test if a fitted nndmd regressor can be pickled, and if the unpickled
+    regressor predicts the same as the original one, for both optimizers"""
+    t = np.linspace(0, 2 * np.pi, 50)
+    x = np.stack((np.cos(t), np.sin(t)), axis=1)
+    regressor = NNDMD(
+        look_forward=1,
+        config_encoder=dict(
+            input_size=2, hidden_sizes=[8], output_size=3, activations="tanh"
+        ),
+        config_decoder=dict(
+            input_size=3, hidden_sizes=[8], output_size=2, activations="linear"
+        ),
+        batch_size=64,
+        lbfgs=lbfgs,
+        trainer_kwargs=dict(
+            max_epochs=1, accelerator="cpu", default_root_dir=str(tmp_path)
+        ),
+    )
+    regressor.fit(x)
+    y = regressor.predict(x)
+
+    restored = pickle.loads(pickle.dumps(regressor))
+
+    np.testing.assert_array_equal(restored.predict(x), y)
 
 
 @pytest.mark.parametrize(

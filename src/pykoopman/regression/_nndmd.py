@@ -429,66 +429,6 @@ class DLKoopmanRegressor(L.LightningModule):
         if self.using_lbfgs:
             self.automatic_optimization = False
 
-            def training_step(batch, batch_idx):
-                optimizer = self.optimizers()
-
-                def closure():
-
-                    # unpack batch data
-                    x, y, ys = batch
-
-                    # get the max look forward in this batch
-                    batch_look_forward = ys.max()
-
-                    # encode x
-                    encoded_x = self._encoder(x)
-
-                    # future unroll look_forward
-                    phi_seq = self._propagate_encoded_n_steps(
-                        encoded_x, n=batch_look_forward
-                    )
-
-                    # standard RNN loss
-                    decoded_y_seq_rnn = torch.zeros(
-                        (x.size(0), self.look_forward, self.input_size),
-                        device=self.device,
-                    )
-
-                    for i in range(batch_look_forward):
-                        decoded_y_seq_rnn[:, i, :] = self._decoder(phi_seq[:, i, :])
-                    rnn_loss = self.masked_loss_metric(decoded_y_seq_rnn, y, ys)
-
-                    # autoencoder reconstruction loss
-                    # for x
-                    decoded_x = self._decoder(encoded_x)
-                    rec_loss = torch.nn.functional.mse_loss(decoded_x, x)
-
-                    # for y_seq
-                    decoded_y_seq_rec = torch.zeros(
-                        (x.size(0), self.look_forward, self.input_size),
-                        device=self.device,
-                    )
-                    for i in range(batch_look_forward):
-                        decoded_y_seq_rec[:, i, :] = self._decoder(
-                            self._encoder(y[:, i, :])
-                        )
-                    rec_loss += self.masked_loss_metric(decoded_y_seq_rec, y, ys)
-
-                    loss = rnn_loss + rec_loss
-
-                    optimizer.zero_grad()
-                    self.manual_backward(loss)
-
-                    self.log("loss", loss, prog_bar=True)
-                    self.log("rec_loss", rec_loss, prog_bar=True)
-                    self.log("rnn_loss", rnn_loss, prog_bar=True)
-
-                    return loss
-
-                optimizer.step(closure=closure)
-
-            self.training_step = training_step
-
         self.save_hyperparameters()
 
     def forward(self, x, n=1):
@@ -559,8 +499,13 @@ class DLKoopmanRegressor(L.LightningModule):
             batch_idx: integer, the index of the batch.
 
         Returns:
-            tensor representing the loss value for this training step.
+            tensor representing the loss value for this training step. With the
+            L-BFGS optimizer, the step is taken by `_training_step_lbfgs` and
+            nothing is returned.
         """
+        if self.using_lbfgs:
+            return self._training_step_lbfgs(batch, batch_idx)
+
         # unpack batch data
         x, y, ys = batch
 
@@ -601,6 +546,75 @@ class DLKoopmanRegressor(L.LightningModule):
         self.log("rec_loss", rec_loss, prog_bar=True)
         self.log("rnn_loss", rnn_loss, prog_bar=True)
         return loss
+
+    def _training_step_lbfgs(self, batch, batch_idx):
+        """
+        Defines a training step for the DL Koopman Regressor with the L-BFGS
+        optimizer. L-BFGS evaluates the loss several times within one step, so
+        the loss is passed to the optimizer as a closure, and the step is taken
+        with manual optimization.
+
+        This is a method, and not a function defined inside `__init__`, so that
+        the regressor can be pickled.
+
+        Args:
+            batch: tuple of (x, y, ys), representing the input data,
+                the true output data, and the sequence length for
+                each sample in the batch.
+            batch_idx: integer, the index of the batch.
+        """
+        optimizer = self.optimizers()
+
+        def closure():
+
+            # unpack batch data
+            x, y, ys = batch
+
+            # get the max look forward in this batch
+            batch_look_forward = ys.max()
+
+            # encode x
+            encoded_x = self._encoder(x)
+
+            # future unroll look_forward
+            phi_seq = self._propagate_encoded_n_steps(encoded_x, n=batch_look_forward)
+
+            # standard RNN loss
+            decoded_y_seq_rnn = torch.zeros(
+                (x.size(0), self.look_forward, self.input_size),
+                device=self.device,
+            )
+
+            for i in range(batch_look_forward):
+                decoded_y_seq_rnn[:, i, :] = self._decoder(phi_seq[:, i, :])
+            rnn_loss = self.masked_loss_metric(decoded_y_seq_rnn, y, ys)
+
+            # autoencoder reconstruction loss
+            # for x
+            decoded_x = self._decoder(encoded_x)
+            rec_loss = torch.nn.functional.mse_loss(decoded_x, x)
+
+            # for y_seq
+            decoded_y_seq_rec = torch.zeros(
+                (x.size(0), self.look_forward, self.input_size),
+                device=self.device,
+            )
+            for i in range(batch_look_forward):
+                decoded_y_seq_rec[:, i, :] = self._decoder(self._encoder(y[:, i, :]))
+            rec_loss += self.masked_loss_metric(decoded_y_seq_rec, y, ys)
+
+            loss = rnn_loss + rec_loss
+
+            optimizer.zero_grad()
+            self.manual_backward(loss)
+
+            self.log("loss", loss, prog_bar=True)
+            self.log("rec_loss", rec_loss, prog_bar=True)
+            self.log("rnn_loss", rnn_loss, prog_bar=True)
+
+            return loss
+
+        optimizer.step(closure=closure)
 
     def configure_optimizers(self):
         """Configures and returns the optimizer to use for training.
