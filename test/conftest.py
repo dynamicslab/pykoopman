@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os.path
 
+import matplotlib
 import numpy as np
 import pytest
 import scipy
@@ -16,6 +17,17 @@ from pykoopman.common import lorenz
 from pykoopman.common import rev_dvdp
 from pykoopman.common import torus_dynamics
 from pykoopman.observables import CustomObservables
+
+# No test needs a window: the plotting tests only draw their figures and patch
+# plt.show(). Lock the whole suite to the non-interactive Agg backend, whatever
+# MPLBACKEND or a matplotlibrc file selects. Under TkAgg, which matplotlib
+# picks by itself on a Windows desktop, every plt.figure() opens a Tk window,
+# and with pytest's output capture the start-up of a later window can fail, in
+# a plotting test that varies from run to run (_tkinter.TclError: Can't find a
+# usable init.tcl or tk.tcl). pytest replaces the handles behind stdout and
+# stderr around each test phase, and Tcl 8.6.12 refuses a script library file
+# that receives a handle value it still holds for one of its standard channels.
+matplotlib.use("Agg")
 
 my_path = os.path.abspath(os.path.dirname(__file__))
 
