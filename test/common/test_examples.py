@@ -4,6 +4,10 @@ from unittest.mock import patch
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pytest
+from matplotlib.figure import Figure
+from mpl_toolkits.mplot3d import Axes3D
+from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from pykoopman.common.examples import advance_linear_system
 from pykoopman.common.examples import drss
 from pykoopman.common.examples import forced_duffing
@@ -14,6 +18,7 @@ from pykoopman.common.examples import rk4
 from pykoopman.common.examples import sine_wave
 from pykoopman.common.examples import slow_manifold
 from pykoopman.common.examples import square_wave
+from pykoopman.common.examples import torus_dynamics
 from pykoopman.common.examples import vdp_osc
 
 
@@ -251,3 +256,155 @@ def test_forced_duffing_visualize(mock_show):
     model.visualize_state_space(X, X, n_traj=1)
     # visualize_state_space: plt.subplots... axs.plot... No plt.show()
     plt.close()
+
+
+@pytest.fixture
+def clean_figures():
+    # Other plotting tests leave their figures open. Start from none, so that
+    # plt.get_fignums() lists only the figures of the helper under test, and
+    # close those afterwards.
+    plt.close("all")
+    yield
+    plt.close("all")
+
+
+def test_linear_2d_dynamics_visualize_modes(clean_figures):
+    sys = Linear2Ddynamics()
+    A = np.array([[0.8, -0.05], [0, 0.7]])
+    x = np.random.rand(2, 30)
+    # Koopman eigenfunctions of a linear map are x projected on the left
+    # eigenvectors of A. The factor 1j gives the second one an imaginary part.
+    eigvals, left_eigvecs = np.linalg.eig(A.T)
+    phi = (x.T @ left_eigvecs) * np.array([1.0, 1j])
+
+    sys.visualize_modes(x, phi, eigvals)
+
+    assert len(plt.get_fignums()) == 1
+    axs = np.array(plt.gcf().axes).reshape(2, 2)
+    for j in range(2):
+        assert axs[0, j].get_title() == r"$\lambda$=" + f"{eigvals[j]:2.3f}"
+        (real_part,) = axs[0, j].collections
+        (imag_part,) = axs[1, j].collections
+        np.testing.assert_allclose(real_part.get_offsets(), x.T)
+        np.testing.assert_allclose(imag_part.get_offsets(), x.T)
+        np.testing.assert_allclose(real_part.get_array(), np.real(phi[:, j]))
+        np.testing.assert_allclose(imag_part.get_array(), np.imag(phi[:, j]))
+
+
+def test_linear_2d_dynamics_visualize_modes_order(clean_figures):
+    sys = Linear2Ddynamics()
+    x = np.random.rand(2, 30)
+    phi = np.random.rand(30, 3)
+    eigvals = np.array([0.9, 0.8, 0.7])
+    order = [2, 0, 1]
+
+    sys.visualize_modes(x, phi, eigvals, order=order)
+
+    axs = np.array(plt.gcf().axes).reshape(2, 3)
+    for j, i in enumerate(order):
+        assert axs[0, j].get_title() == r"$\lambda$=" + f"{eigvals[i]:2.3f}"
+        (real_part,) = axs[0, j].collections
+        np.testing.assert_allclose(real_part.get_array(), phi[:, i])
+
+
+@pytest.fixture
+def torus():
+    # A small torus keeps the surfaces cheap: 31 x 31 faces for each mode.
+    return torus_dynamics(n_states=32, sparsity=3, freq_max=3)
+
+
+def test_torus_dynamics_viz_setup(torus):
+    torus.viz_setup()
+
+    n = torus.n_states
+    assert torus.Xgrid.shape == (n, n)
+    assert torus.Ygrid.shape == (n, n)
+    assert torus.Zgrid.shape == (n, n)
+    # The grid lies on a torus with major radius 2 and minor radius 1.
+    distance_to_axis = np.sqrt(torus.Xgrid**2 + torus.Ygrid**2)
+    np.testing.assert_allclose((distance_to_axis - 2) ** 2 + torus.Zgrid**2, 1.0)
+
+
+def test_torus_dynamics_viz_torus(torus, clean_figures):
+    n = torus.n_states
+    ax = plt.figure().add_subplot(projection="3d")
+
+    surface = torus.viz_torus(ax, np.ones((n, n)))
+
+    assert isinstance(surface, Poly3DCollection)
+    assert ax.collections[:] == [surface]
+    np.testing.assert_allclose(ax.get_zlim(), (-3.01, 3.01))
+    # The colour scale is symmetric about zero, so a constant positive field
+    # sits at its upper end. Draw first: older matplotlib releases set the
+    # face colours of a 3D collection only at draw time.
+    ax.figure.canvas.draw()
+    facecolors = surface.get_facecolor()
+    assert len(facecolors) == (n - 1) ** 2
+    np.testing.assert_allclose(
+        np.unique(facecolors, axis=0), [torus.cmap_torus(1.0)], atol=1e-12
+    )
+
+
+def test_torus_dynamics_viz_all_modes(torus, clean_figures):
+    fig = torus.viz_all_modes()
+
+    assert isinstance(fig, Figure)
+    assert plt.get_fignums() == [fig.number]
+    assert len(fig.axes) == torus.sparsity
+    for ax in fig.axes:
+        assert isinstance(ax, Axes3D)
+        assert not ax.axison
+        (surface,) = ax.collections
+        assert isinstance(surface, Poly3DCollection)
+
+
+def test_torus_dynamics_viz_all_modes_draws_given_modes(torus, clean_figures):
+    n = torus.n_states
+    modes = np.random.randn(n**2, torus.sparsity)
+
+    with patch.object(torus, "viz_torus", wraps=torus.viz_torus) as viz_torus:
+        fig = torus.viz_all_modes(modes)
+
+    assert viz_torus.call_count == torus.sparsity
+    for k, (ax, call) in enumerate(zip(fig.axes, viz_torus.call_args_list)):
+        assert call.args[0] is ax
+        np.testing.assert_array_equal(call.args[1], modes[:, k].reshape(n, n))
+
+
+def test_slow_manifold_visualize_trajectories(clean_figures):
+    model = slow_manifold()
+    n_traj = 3
+    n_int = 20
+    x0 = np.array([[0.1, 0.2, 0.3], [0.3, 0.2, 0.1]])
+    X = model.simulate(x0, n_int)
+    t = model.dt * np.arange(n_int)
+
+    model.visualize_trajectories(t, X, n_traj)
+
+    assert len(plt.get_fignums()) == 1
+    (ax,) = plt.gcf().axes
+    assert ax.get_xlabel() == r"$t$"
+    assert ax.get_ylabel() == r"$x_2$"
+    assert len(ax.lines) == n_traj
+    for traj_idx, line in enumerate(ax.lines):
+        np.testing.assert_allclose(line.get_xdata(), t)
+        np.testing.assert_allclose(line.get_ydata(), X[1, traj_idx::n_traj])
+
+
+def test_slow_manifold_visualize_state_space(clean_figures):
+    model = slow_manifold()
+    n_traj = 3
+    n_int = 20
+    x0 = np.array([[0.1, 0.2, 0.3], [0.3, 0.2, 0.1]])
+    X, Y = model.collect_data_discrete(x0, n_int)
+
+    model.visualize_state_space(X, Y, n_traj)
+
+    assert len(plt.get_fignums()) == 1
+    (ax,) = plt.gcf().axes
+    assert ax.get_xlabel() == r"$x_1$"
+    assert ax.get_ylabel() == r"$x_2$"
+    # Each step of each trajectory is one segment from the state to its image.
+    assert len(ax.lines) == n_int * n_traj
+    np.testing.assert_allclose(ax.lines[0].get_xdata(), [X[0, 0], Y[0, 0]])
+    np.testing.assert_allclose(ax.lines[0].get_ydata(), [X[1, 0], Y[1, 0]])
