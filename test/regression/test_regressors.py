@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pykoopman as pk
 import pytest
+import torch
 from pydmd import DMD
 from pykoopman.regression import BaseRegressor
 from pykoopman.regression import EDMD
@@ -36,6 +37,156 @@ def test_bad_regressor_input(regressor):
     """test if BaseRegressor is going to raise TypeError for wrong input"""
     with pytest.raises(TypeError):
         BaseRegressor(regressor)
+
+
+def _spiral(x0, n_samples):
+    """return a trajectory of a rotation that decays by 5 percent per step"""
+    angle = 0.3
+    A = 0.95 * np.array(
+        [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+    )
+    x = np.empty((n_samples, 2))
+    x[0] = x0
+    for k in range(n_samples - 1):
+        x[k + 1] = A @ x[k]
+    return x
+
+
+def _training_spirals():
+    return [_spiral([1.0, 0.0], 18), _spiral([0.0, 1.0], 18)]
+
+
+def _validation_spirals():
+    return [_spiral([0.7, 0.7], 30), _spiral([-0.5, 0.8], 22)]
+
+
+def _fit_nndmd_to_spirals(lbfgs, validation, **trainer_kwargs):
+    """fit a small NNDMD for one epoch, with or without validation trajectories
+
+    With look_forward=2 the training spirals give 32 samples, which is one batch
+    and so one optimizer step, and the validation spirals give 48 samples, which
+    are two batches of different size.
+
+    The global torch generator draws the initial weights and shuffles the
+    training data, so it is seeded before the model is built. Its state is
+    restored afterwards, so that the tests which follow get the random numbers
+    they would get without this fit.
+    """
+    rng_state = torch.get_rng_state()
+    torch.manual_seed(0)
+    try:
+        regressor = NNDMD(
+            look_forward=2,
+            config_encoder=dict(
+                input_size=2, hidden_sizes=[8], output_size=3, activations="tanh"
+            ),
+            config_decoder=dict(
+                input_size=3, hidden_sizes=[8], output_size=2, activations="linear"
+            ),
+            batch_size=32,
+            lbfgs=lbfgs,
+            normalize=False,
+            trainer_kwargs=dict(
+                max_epochs=1,
+                accelerator="cpu",
+                enable_progress_bar=False,
+                enable_model_summary=False,
+                enable_checkpointing=False,
+                logger=False,
+                **trainer_kwargs,
+            ),
+        )
+        regressor.fit(
+            _training_spirals(), _validation_spirals() if validation else None
+        )
+    finally:
+        torch.set_rng_state(rng_state)
+    return regressor
+
+
+@pytest.mark.parametrize("lbfgs", [False, True], ids=["adam", "lbfgs"])
+def test_nndmd_logs_losses_on_validation_trajectories(lbfgs):
+    """test if fit evaluates the model on the validation trajectories
+
+    When fit is given two lists of trajectories, the second one is validation
+    data. Its losses are logged after the training epoch as val_rnn_loss,
+    val_rec_loss and val_loss, so the logged values belong to the trained
+    model. They are compared with the same losses computed here from predict,
+    phi and C. With look_forward=2, each state x0 that has two successors x1
+    and x2 gives one sample:
+
+    - rnn loss: squared error of the predictions of x1 and x2 from x0
+    - rec loss: squared error of decoder(encoder(x)) for x0, plus the same for
+      x1 and x2
+    """
+    regressor = _fit_nndmd_to_spirals(lbfgs, validation=True)
+
+    metrics = regressor.trainer.callback_metrics
+    assert {"val_loss", "val_rec_loss", "val_rnn_loss"} <= set(metrics)
+
+    def autoencode(x):
+        return (regressor.C @ regressor.phi(x.T)).T
+
+    trajectories = _validation_spirals()
+    x0 = np.vstack([trajectory[:-2] for trajectory in trajectories])
+    x1 = np.vstack([trajectory[1:-1] for trajectory in trajectories])
+    x2 = np.vstack([trajectory[2:] for trajectory in trajectories])
+    successors = np.stack([x1, x2])
+    predicted = np.stack([regressor.predict(x0, n=1), regressor.predict(x0, n=2)])
+    rnn_loss = np.mean((predicted - successors) ** 2)
+    rec_loss = np.mean((autoencode(x0) - x0) ** 2) + np.mean(
+        (np.stack([autoencode(x1), autoencode(x2)]) - successors) ** 2
+    )
+    assert float(metrics["val_rnn_loss"]) == pytest.approx(rnn_loss, rel=1e-4)
+    assert float(metrics["val_rec_loss"]) == pytest.approx(rec_loss, rel=1e-4)
+    assert float(metrics["val_loss"]) == pytest.approx(rnn_loss + rec_loss, rel=1e-4)
+
+
+@pytest.mark.parametrize("lbfgs", [False, True], ids=["adam", "lbfgs"])
+def test_nndmd_validation_trajectories_do_not_train_the_model(lbfgs):
+    """test if validation trajectories leave the trained model as it is
+
+    Validation only evaluates the model, so one epoch on the same training data
+    from the same seed has to give exactly the same encoder, Koopman matrix and
+    decoder with and without validation data. This holds for one epoch only: a
+    pass over the validation data draws from the global torch generator, so the
+    training data of a second epoch would be shuffled in another order.
+    """
+    with_validation = _fit_nndmd_to_spirals(lbfgs, validation=True)
+    without_validation = _fit_nndmd_to_spirals(lbfgs, validation=False)
+
+    x = _spiral([1.0, 0.0], 18)
+    np.testing.assert_array_equal(with_validation.phi(x.T), without_validation.phi(x.T))
+    np.testing.assert_array_equal(with_validation.A, without_validation.A)
+    np.testing.assert_array_equal(with_validation.C, without_validation.C)
+
+
+def test_nndmd_without_validation_trajectories_does_not_try_to_validate(recwarn):
+    """test if fit without validation data switches the validation loop off
+
+    The trainer warns when it is left with a validation step but no validation
+    data. fit has to tell the trainer that there is nothing to validate, so that
+    this warning does not come with every fit that has no validation data.
+    """
+    _fit_nndmd_to_spirals(lbfgs=False, validation=False)
+
+    messages = [str(warning.message) for warning in recwarn]
+    assert not [m for m in messages if "val loop" in m or "ranks is zero" in m]
+
+
+def test_nndmd_without_validation_trajectories_survives_forced_validation():
+    """test if fit without validation data works when the trainer validates anyway
+
+    trainer_kwargs can switch the validation loop back on, with limit_val_batches
+    or with an option that sets it, such as fast_dev_run. The trainer then has to
+    be handed an empty set of validation data, and the fit has to give the same
+    model as it does with the validation loop switched off.
+    """
+    forced = _fit_nndmd_to_spirals(lbfgs=False, validation=False, limit_val_batches=1.0)
+    plain = _fit_nndmd_to_spirals(lbfgs=False, validation=False)
+
+    assert "val_loss" not in forced.trainer.callback_metrics
+    np.testing.assert_array_equal(forced.A, plain.A)
 
 
 @pytest.mark.parametrize(
