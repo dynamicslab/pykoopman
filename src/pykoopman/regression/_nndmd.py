@@ -623,6 +623,79 @@ class DLKoopmanRegressor(L.LightningModule):
             optimizer = torch.optim.Adam(self.parameters(), lr=1e-3)
         return optimizer
 
+    def _compute_losses(self, batch):
+        """
+        Computes the losses of `training_step` on a batch, without logging them
+        and without an optimizer step.
+
+        Args:
+            batch: tuple of (x, y, ys), representing the input data,
+                the true output data, and the sequence length for
+                each sample in the batch.
+
+        Returns:
+            tuple of three tensors: the total loss, the reconstruction loss and
+            the RNN loss. The total loss is the sum of the other two.
+        """
+        # unpack batch data
+        x, y, ys = batch
+
+        # get the max look forward in this batch
+        batch_look_forward = ys.max()
+
+        # encode x
+        encoded_x = self._encoder(x)
+
+        # future unroll look_forward
+        phi_seq = self._propagate_encoded_n_steps(encoded_x, n=batch_look_forward)
+
+        # standard RNN loss
+        decoded_y_seq_rnn = torch.zeros(
+            (x.size(0), self.look_forward, self.input_size), device=self.device
+        )
+        for i in range(batch_look_forward):
+            decoded_y_seq_rnn[:, i, :] = self._decoder(phi_seq[:, i, :])
+        rnn_loss = self.masked_loss_metric(decoded_y_seq_rnn, y, ys)
+
+        # autoencoder reconstruction loss
+        # for x
+        decoded_x = self._decoder(encoded_x)
+        rec_loss = torch.nn.functional.mse_loss(decoded_x, x)
+
+        # for y_seq
+        decoded_y_seq_rec = torch.zeros(
+            (x.size(0), self.look_forward, self.input_size), device=self.device
+        )
+        for i in range(batch_look_forward):
+            decoded_y_seq_rec[:, i, :] = self._decoder(self._encoder(y[:, i, :]))
+        rec_loss += self.masked_loss_metric(decoded_y_seq_rec, y, ys)
+
+        return rnn_loss + rec_loss, rec_loss, rnn_loss
+
+    def validation_step(self, batch, batch_idx):
+        """
+        Defines a validation step for the DL Koopman Regressor.
+
+        The losses of `training_step` are computed on a batch of validation data
+        and logged as `val_loss`, `val_rec_loss` and `val_rnn_loss`. The model is
+        only evaluated: no optimizer step is taken, whichever optimizer is used.
+
+        Args:
+            batch: tuple of (x, y, ys), representing the input data,
+                the true output data, and the sequence length for
+                each sample in the batch.
+            batch_idx: integer, the index of the batch.
+
+        Returns:
+            tensor representing the loss value for this validation step.
+        """
+        loss, rec_loss, rnn_loss = self._compute_losses(batch)
+
+        self.log("val_loss", loss, prog_bar=True)
+        self.log("val_rec_loss", rec_loss, prog_bar=True)
+        self.log("val_rnn_loss", rnn_loss, prog_bar=True)
+        return loss
+
 
 class SeqDataDataset(Dataset):
     """
@@ -761,7 +834,8 @@ class SeqDataModule(L.LightningDataModule):
             computing mean and std if normalize is True.
         setup(stage=None): Sets up training and validation datasets.
         train_dataloader(): Returns a DataLoader for training data.
-        val_dataloader(): Returns a DataLoader for validation data.
+        val_dataloader(): Returns a DataLoader for validation data, or an empty
+            list if there are none.
         convert_seq_list_to_delayed_data(data_list, look_back, look_forward): Converts
             list of sequences to time-delayed data.
         collate_fn(batch): Custom collate function to be used with DataLoader.
@@ -938,8 +1012,15 @@ class SeqDataModule(L.LightningDataModule):
         )
 
     def val_dataloader(self):
+        """
+        Returns a DataLoader for the validation data, which are read in the order
+        they were given. Without validation data, an empty list is returned, and
+        the trainer then skips validation.
+        """
+        if self.data_val is None:
+            return []
         return DataLoader(
-            self.val_dataset, self.batch_size, shuffle=True, collate_fn=self.collate_fn
+            self.val_dataset, self.batch_size, shuffle=False, collate_fn=self.collate_fn
         )
 
     def convert_seq_list_to_delayed_data(self, data_list, look_back, look_forward):
@@ -1133,15 +1214,24 @@ class NNDMD(BaseRegressor):
                 state, otherwise it should be a list of 2D numpy arrays.
             y (np.ndarray or list, optional): The target output data,
                 corresponding to `x`. If `None`, `x` is assumed to contain the target
-                data in its second half. Defaults to `None`.
+                data in its second half. If `x` and `y` are both lists of 2D numpy
+                arrays, `y` holds validation trajectories instead: the model is not
+                trained on them, and their losses are logged after each training
+                epoch as `val_loss`, `val_rec_loss` and `val_rnn_loss`. Defaults to
+                `None`.
             dt (float, optional): The time step used to generate `x`.
                 Defaults to `None`.
 
         Returns:
             None. The fitted model is stored in the class attribute `_regressor`.
         """
-        # build trainer
-        self.trainer = L.Trainer(**self.trainer_kwargs)
+        # build trainer. Validation data come as a second list of trajectories
+        # (case 4 below). Without them the validation loop is switched off, unless
+        # `trainer_kwargs` sets `limit_val_batches` itself.
+        trainer_kwargs = dict(self.trainer_kwargs)
+        if not (isinstance(x, list) and isinstance(y, list)):
+            trainer_kwargs.setdefault("limit_val_batches", 0)
+        self.trainer = L.Trainer(**trainer_kwargs)
 
         self.n_input_features_ = self.config_encoder["input_size"]
 
