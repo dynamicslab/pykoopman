@@ -311,7 +311,7 @@ class Linear2Ddynamics:
 
         """
         n_modes = min(10, phi.shape[1])
-        fig, axs = plt.subplots(2, n_modes, figsize=(3 * n_modes, 6))
+        fig, axs = plt.subplots(2, n_modes, figsize=(3 * n_modes, 6), squeeze=False)
         if order is None:
             index_list = range(n_modes)
         else:

@@ -307,6 +307,25 @@ def test_linear_2d_dynamics_visualize_modes_order(clean_figures):
         np.testing.assert_allclose(real_part.get_array(), phi[:, i])
 
 
+def test_linear_2d_dynamics_visualize_modes_single_mode(clean_figures):
+    # With one mode plt.subplots(2, 1) returns a 1-D array of axes unless it is
+    # told not to squeeze, and visualize_modes indexes the axes by row and
+    # column.
+    sys = Linear2Ddynamics()
+    x = np.random.rand(2, 30)
+    phi = np.random.rand(30, 1)
+    eigvals = np.array([0.8])
+
+    sys.visualize_modes(x, phi, eigvals)
+
+    top, bottom = plt.gcf().axes
+    assert top.get_title() == r"$\lambda$=0.800"
+    (real_part,) = top.collections
+    (imag_part,) = bottom.collections
+    np.testing.assert_allclose(real_part.get_array(), phi[:, 0])
+    np.testing.assert_allclose(imag_part.get_array(), 0.0)
+
+
 @pytest.fixture
 def torus():
     # A small torus keeps the surfaces cheap: 31 x 31 faces for each mode.
