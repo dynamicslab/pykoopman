@@ -72,7 +72,7 @@ class RandomFourierFeatures(BaseObservables):
             self: Returns a fitted RandomFourierFeatures instance.
         """
         x = validate_input(x)
-        np.random.seed(self.random_state)
+        rng = np.random.RandomState(self.random_state)
         self.n_consumed_samples = 0
 
         self.n_input_features_ = x.shape[1]
@@ -84,7 +84,7 @@ class RandomFourierFeatures(BaseObservables):
             self.n_output_features_ += self.n_input_features_
 
         # 1. generate (n_feature, n_component) random w
-        self.w = np.sqrt(2.0 * self.gamma) * np.random.normal(
+        self.w = np.sqrt(2.0 * self.gamma) * rng.normal(
             0, 1, [self.n_input_features_, self.D]
         )
 
