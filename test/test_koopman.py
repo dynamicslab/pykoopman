@@ -798,6 +798,10 @@ def test_accuracy_koopman_validity_check(data_for_validty_check, regressor):
 def test_accuracy_koopman_nndmd_validity_check(data_for_validty_check):
     """test if Koopman with identity observable and nndmd regressor will work
     and produce a good linearity error for data_for_validty_check"""
+    # Without a seed every run starts from different weights, and L-BFGS turns a
+    # few percent of them into NaN, which makes fit raise LinAlgError.
+    torch.manual_seed(42)
+
     X, t = data_for_validty_check
     dt = t[1] - t[0]
     count = 0
