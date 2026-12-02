@@ -684,7 +684,9 @@ class torus_dynamics:
         Visualizes all modes.
 
         Args:
-            modes (array-like, optional): Modes to be visualized. Default is None.
+            modes (array-like, optional): Modes to be visualized, one per
+                column. At most `sparsity` of them are drawn. Default is None,
+                which draws the modes of the torus dynamics.
 
         Returns:
             fig: Figure object containing the visualizations.
@@ -697,8 +699,9 @@ class torus_dynamics:
             self.viz_setup()
 
         fig = plt.figure(figsize=(20, 10))
-        for k in range(self.sparsity):
-            ax = plt.subplot2grid((1, self.sparsity), (0, k), projection="3d")
+        n_modes = min(self.sparsity, modes.shape[1])
+        for k in range(n_modes):
+            ax = plt.subplot2grid((1, n_modes), (0, k), projection="3d")
             self.viz_torus(ax, modes[:, k].reshape(self.n_states, self.n_states))
             plt.axis("off")
         return fig

@@ -449,6 +449,23 @@ def test_torus_dynamics_viz_all_modes_draws_given_modes(torus, clean_figures):
         np.testing.assert_array_equal(call.args[1], modes[:, k].reshape(n, n))
 
 
+def test_torus_dynamics_viz_all_modes_fewer_modes_than_sparsity(torus, clean_figures):
+    # The DMD tutorial on the torus passes every other column of the fitted
+    # modes, which can be fewer than the sparsity of the torus. Each of them
+    # is drawn, in its own axes.
+    n = torus.n_states
+    modes = np.random.default_rng(3).standard_normal((n**2, 2))
+
+    with patch.object(torus, "viz_torus", wraps=torus.viz_torus) as viz_torus:
+        fig = torus.viz_all_modes(modes)
+
+    assert len(fig.axes) == 2
+    assert viz_torus.call_count == 2
+    for k, (ax, call) in enumerate(zip(fig.axes, viz_torus.call_args_list)):
+        assert call.args[0] is ax
+        np.testing.assert_array_equal(call.args[1], modes[:, k].reshape(n, n))
+
+
 def test_slow_manifold_visualize_trajectories(clean_figures):
     model = slow_manifold()
     n_traj = 3
