@@ -165,6 +165,9 @@ class cqgle:
     def visualize_state_space(self, X):
         u, s, vt = np.linalg.svd(X, full_matrices=False)
         # this is a pde problem so the number of snapshots are smaller than dof
+        # Fewer than three snapshots give fewer than three principal
+        # components. Draw the missing ones as zero.
+        u = np.pad(u, ((0, 0), (0, max(0, 3 - u.shape[1]))))
         pca_1_r, pca_1_i = np.real(u[:, 0]), np.imag(u[:, 0])
         pca_2_r, pca_2_i = np.real(u[:, 1]), np.imag(u[:, 1])
         pca_3_r, pca_3_i = np.real(u[:, 2]), np.imag(u[:, 2])

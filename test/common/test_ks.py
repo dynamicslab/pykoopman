@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from pykoopman.common import ks
@@ -14,6 +15,16 @@ def ks_model():
     dt = 0.01
     nu = 0.1
     return ks(n, x, nu, dt)
+
+
+@pytest.fixture
+def clean_figures():
+    # Other plotting tests leave their figures open. Start from none, so that
+    # plt.get_fignums() lists only the figures of the helper under test, and
+    # close those afterwards.
+    plt.close("all")
+    yield
+    plt.close("all")
 
 
 def test_ks_init(ks_model):
@@ -80,3 +91,27 @@ def test_ks_visualize_state_space(mock_show, ks_model):
     X = np.random.rand(10, ks_model.n_states)
     ks_model.visualize_state_space(X)
     mock_show.assert_called()
+
+
+@pytest.mark.parametrize("n_snapshots", [1, 2])
+def test_ks_visualize_state_space_few_snapshots(n_snapshots, ks_model, clean_figures):
+    # Fewer than three snapshots have fewer than three principal components.
+    # The components that the data lacks are drawn as zero.
+    x0 = np.sin(ks_model.x)
+    X, _ = ks_model.simulate(x0, n_int=2 * n_snapshots, n_sample=2)
+    assert X.shape == (n_snapshots, ks_model.n_states)
+    u, s, _ = np.linalg.svd(X, full_matrices=False)
+    pcs = np.zeros((n_snapshots, 3))
+    pcs[:, :n_snapshots] = u
+
+    with patch("matplotlib.pyplot.show") as mock_show:
+        ks_model.visualize_state_space(X)
+
+    assert mock_show.call_count == 2
+    spectrum, pca = (plt.figure(n).axes for n in plt.get_fignums())
+    (ax,) = spectrum
+    (line,) = ax.lines
+    np.testing.assert_allclose(line.get_ydata(), s)
+    (ax,) = pca
+    (line,) = ax.lines
+    np.testing.assert_allclose(line.get_data_3d(), pcs.T)
