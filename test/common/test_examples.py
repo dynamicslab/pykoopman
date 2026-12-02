@@ -238,26 +238,6 @@ def test_forced_duffing():
     assert Y_d.shape == (2, n_int * 1)
 
 
-@patch("matplotlib.pyplot.show")
-def test_forced_duffing_visualize(mock_show):
-    dt = 0.01
-    model = forced_duffing(dt, 0.1, 1.0, 1.0)
-    t = np.linspace(0, 1, 100)
-    X = np.random.rand(2, 100)
-
-    model.visualize_trajectories(t, X, n_traj=1)
-    mock_show.assert_not_called()
-    # visualize_trajectories doesn't call show() in source??
-    # Let's check source.
-    # visualize_trajectories: plt.subplots... axs.plot... axs.set... No plt.show()
-    # It just makes plots.
-    plt.close()  # Close to avoid warning
-
-    model.visualize_state_space(X, X, n_traj=1)
-    # visualize_state_space: plt.subplots... axs.plot... No plt.show()
-    plt.close()
-
-
 @pytest.fixture
 def clean_figures():
     # Other plotting tests leave their figures open. Start from none, so that
@@ -266,6 +246,75 @@ def clean_figures():
     plt.close("all")
     yield
     plt.close("all")
+
+
+def assert_draws_steps(ax, X, Y):
+    # visualize_state_space draws each step of each trajectory as one line,
+    # the segment from the state X[:, k] to its image Y[:, k] in the (x1, x2)
+    # plane. The order of the lines does not matter.
+    drawn = np.array([[*line.get_xdata(), *line.get_ydata()] for line in ax.lines])
+    expected = np.column_stack([X[0], Y[0], X[1], Y[1]])
+    assert drawn.shape == expected.shape
+    np.testing.assert_allclose(
+        drawn[np.lexsort(drawn.T)], expected[np.lexsort(expected.T)]
+    )
+
+
+def test_forced_duffing_visualize_trajectories(clean_figures):
+    model = forced_duffing(0.01, 0.1, 1.0, 1.0)
+    n_traj, n_int = 2, 50
+    x0 = np.array([[1.0, -0.5], [0.0, 0.5]])
+    X = model.simulate(x0, n_int, np.zeros((n_int, n_traj)))
+    t = model.dt * np.arange(1, n_int + 1)
+
+    with patch("matplotlib.pyplot.show") as mock_show:
+        model.visualize_trajectories(t, X, n_traj)
+
+    mock_show.assert_not_called()
+    assert len(plt.get_fignums()) == 1
+    ax_x1, ax_x2 = plt.gcf().axes
+    assert ax_x1.get_ylabel() == r"$x_1$"
+    assert ax_x2.get_ylabel() == r"$x_2$"
+    # Each panel has one line for each trajectory, of x1 on the left and of
+    # x2 on the right.
+    for ax, state in ((ax_x1, 0), (ax_x2, 1)):
+        assert len(ax.lines) == n_traj
+        for traj_idx, line in enumerate(ax.lines):
+            np.testing.assert_allclose(line.get_xdata(), t)
+            np.testing.assert_allclose(line.get_ydata(), X[state, traj_idx::n_traj])
+
+
+def test_forced_duffing_visualize_state_space(clean_figures):
+    model = forced_duffing(0.01, 0.1, 1.0, 1.0)
+    n_traj, n_int = 2, 20
+    x0 = np.array([[1.0, -0.5], [0.0, 0.5]])
+    X, Y = model.collect_data_discrete(x0, n_int, np.zeros((n_int, n_traj)))
+
+    with patch("matplotlib.pyplot.show") as mock_show:
+        model.visualize_state_space(X, Y, n_traj)
+
+    mock_show.assert_not_called()
+    assert len(plt.get_fignums()) == 1
+    (ax,) = plt.gcf().axes
+    assert ax.get_xlabel() == r"$x_1$"
+    assert ax.get_ylabel() == r"$x_2$"
+    assert_draws_steps(ax, X, Y)
+
+
+def assert_columns_show_modes(fig, x, phi, eigvals, modes):
+    # Column j of the figure from visualize_modes shows mode modes[j]: its
+    # eigenvalue in the title of the top row, and the real (top) and imaginary
+    # (bottom) part of phi[:, modes[j]] as the colours of a scatter over x.
+    assert len(fig.axes) == 2 * len(modes)
+    axs = np.array(fig.axes).reshape(2, len(modes))
+    for j, i in enumerate(modes):
+        assert axs[0, j].get_title() == r"$\lambda$=" + f"{eigvals[i]:2.3f}"
+        (real_part,) = axs[0, j].collections
+        (imag_part,) = axs[1, j].collections
+        np.testing.assert_allclose(real_part.get_offsets(), x.T)
+        np.testing.assert_allclose(imag_part.get_offsets(), x.T)
+        np.testing.assert_allclose(real_part.get_array(), np.real(phi[:, i]))
+        np.testing.assert_allclose(imag_part.get_array(), np.imag(phi[:, i]))
 
 
 def test_linear_2d_dynamics_visualize_modes(clean_figures):
@@ -292,19 +341,16 @@ def test_linear_2d_dynamics_visualize_modes(clean_figures):
 
 
 def test_linear_2d_dynamics_visualize_modes_order(clean_figures):
-    sys = Linear2Ddynamics()
-    x = np.random.rand(2, 30)
-    phi = np.random.rand(30, 3)
+    # Complex modes, so that the imaginary row shows which mode it draws too.
+    rng = np.random.default_rng(4)
+    x = rng.random((2, 30))
+    phi = rng.random((30, 3)) + 1j * rng.random((30, 3))
     eigvals = np.array([0.9, 0.8, 0.7])
-    order = [2, 0, 1]
 
-    sys.visualize_modes(x, phi, eigvals, order=order)
+    Linear2Ddynamics().visualize_modes(x, phi, eigvals, order=[2, 0, 1])
 
-    axs = np.array(plt.gcf().axes).reshape(2, 3)
-    for j, i in enumerate(order):
-        assert axs[0, j].get_title() == r"$\lambda$=" + f"{eigvals[i]:2.3f}"
-        (real_part,) = axs[0, j].collections
-        np.testing.assert_allclose(real_part.get_array(), phi[:, i])
+    assert len(plt.get_fignums()) == 1
+    assert_columns_show_modes(plt.gcf(), x, phi, eigvals, [2, 0, 1])
 
 
 def test_linear_2d_dynamics_visualize_modes_single_mode(clean_figures):
@@ -324,6 +370,49 @@ def test_linear_2d_dynamics_visualize_modes_single_mode(clean_figures):
     (imag_part,) = bottom.collections
     np.testing.assert_allclose(real_part.get_array(), phi[:, 0])
     np.testing.assert_allclose(imag_part.get_array(), 0.0)
+
+
+def test_linear_2d_dynamics_visualize_modes_draws_ten_modes_at_most(clean_figures):
+    rng = np.random.default_rng(0)
+    x = rng.random((2, 30))
+    phi = rng.random((30, 12)) + 1j * rng.random((30, 12))
+    eigvals = np.linspace(1.0, 0.2, 12)
+
+    Linear2Ddynamics().visualize_modes(x, phi, eigvals)
+
+    assert len(plt.get_fignums()) == 1
+    assert_columns_show_modes(plt.gcf(), x, phi, eigvals, list(range(10)))
+
+
+def test_linear_2d_dynamics_visualize_modes_long_order(clean_figures):
+    # An order longer than ten entries is drawn up to its tenth entry, like the
+    # modes without an order. The tutorial on Koopman eigenfunctions of a 2D
+    # linear system passes such an order once its observables give 15 modes.
+    rng = np.random.default_rng(1)
+    x = rng.random((2, 30))
+    phi = rng.random((30, 12)) + 1j * rng.random((30, 12))
+    eigvals = np.linspace(1.0, 0.2, 12)
+    order = [11, 3, 7, 0, 9, 5, 2, 10, 1, 8, 6, 4]
+
+    Linear2Ddynamics().visualize_modes(x, phi, eigvals, order=order)
+
+    assert len(plt.get_fignums()) == 1
+    first_ten = [11, 3, 7, 0, 9, 5, 2, 10, 1, 8]
+    assert_columns_show_modes(plt.gcf(), x, phi, eigvals, first_ten)
+
+
+def test_linear_2d_dynamics_visualize_modes_short_order(clean_figures):
+    # An order shorter than the number of modes draws one column for each of
+    # its entries and no empty columns.
+    rng = np.random.default_rng(2)
+    x = rng.random((2, 30))
+    phi = rng.random((30, 5)) + 1j * rng.random((30, 5))
+    eigvals = np.array([0.9, 0.8, 0.7, 0.6, 0.5])
+
+    Linear2Ddynamics().visualize_modes(x, phi, eigvals, order=[3, 1])
+
+    assert len(plt.get_fignums()) == 1
+    assert_columns_show_modes(plt.gcf(), x, phi, eigvals, [3, 1])
 
 
 @pytest.fixture
@@ -377,6 +466,24 @@ def test_torus_dynamics_viz_all_modes(torus, clean_figures):
         assert isinstance(surface, Poly3DCollection)
 
 
+def test_torus_dynamics_viz_all_modes_draws_fourier_modes(torus, clean_figures):
+    # Without modes, panel k draws the k-th Fourier mode of the torus, the real
+    # part of the inverse FFT of a unit coefficient at the wavenumbers J[k]:
+    # cos(2 pi (J[k, 0] r + J[k, 1] c) / n) / n**2 at grid point (r, c).
+    n = torus.n_states
+    r, c = np.meshgrid(np.arange(n), np.arange(n), indexing="ij")
+
+    with patch.object(torus, "viz_torus", wraps=torus.viz_torus) as viz_torus:
+        fig = torus.viz_all_modes()
+
+    assert viz_torus.call_count == torus.sparsity
+    for k, (ax, call) in enumerate(zip(fig.axes, viz_torus.call_args_list)):
+        j0, j1 = torus.J[k]
+        expected = np.cos(2 * np.pi * (j0 * r + j1 * c) / n) / n**2
+        assert call.args[0] is ax
+        np.testing.assert_allclose(call.args[1], expected, atol=1e-12)
+
+
 def test_torus_dynamics_viz_all_modes_draws_given_modes(torus, clean_figures):
     n = torus.n_states
     modes = np.random.randn(n**2, torus.sparsity)
@@ -390,10 +497,27 @@ def test_torus_dynamics_viz_all_modes_draws_given_modes(torus, clean_figures):
         np.testing.assert_array_equal(call.args[1], modes[:, k].reshape(n, n))
 
 
+def test_torus_dynamics_viz_all_modes_fewer_modes_than_sparsity(torus, clean_figures):
+    # The DMD tutorial on the torus passes every other column of the fitted
+    # modes, which can be fewer than the sparsity of the torus. Each of them
+    # is drawn, in its own axes.
+    n = torus.n_states
+    modes = np.random.default_rng(3).standard_normal((n**2, 2))
+
+    with patch.object(torus, "viz_torus", wraps=torus.viz_torus) as viz_torus:
+        fig = torus.viz_all_modes(modes)
+
+    assert len(fig.axes) == 2
+    assert viz_torus.call_count == 2
+    for k, (ax, call) in enumerate(zip(fig.axes, viz_torus.call_args_list)):
+        assert call.args[0] is ax
+        np.testing.assert_array_equal(call.args[1], modes[:, k].reshape(n, n))
+
+
 def test_slow_manifold_visualize_trajectories(clean_figures):
     model = slow_manifold()
     n_traj = 3
-    n_int = 20
+    n_int = 150
     x0 = np.array([[0.1, 0.2, 0.3], [0.3, 0.2, 0.1]])
     X = model.simulate(x0, n_int)
     t = model.dt * np.arange(n_int)
@@ -404,10 +528,11 @@ def test_slow_manifold_visualize_trajectories(clean_figures):
     (ax,) = plt.gcf().axes
     assert ax.get_xlabel() == r"$t$"
     assert ax.get_ylabel() == r"$x_2$"
+    # One line of x2 for each trajectory, cut at its first 100 samples.
     assert len(ax.lines) == n_traj
     for traj_idx, line in enumerate(ax.lines):
-        np.testing.assert_allclose(line.get_xdata(), t)
-        np.testing.assert_allclose(line.get_ydata(), X[1, traj_idx::n_traj])
+        np.testing.assert_allclose(line.get_xdata(), t[:100])
+        np.testing.assert_allclose(line.get_ydata(), X[1, traj_idx::n_traj][:100])
 
 
 def test_slow_manifold_visualize_state_space(clean_figures):
@@ -423,7 +548,5 @@ def test_slow_manifold_visualize_state_space(clean_figures):
     (ax,) = plt.gcf().axes
     assert ax.get_xlabel() == r"$x_1$"
     assert ax.get_ylabel() == r"$x_2$"
-    # Each step of each trajectory is one segment from the state to its image.
     assert len(ax.lines) == n_int * n_traj
-    np.testing.assert_allclose(ax.lines[0].get_xdata(), [X[0, 0], Y[0, 0]])
-    np.testing.assert_allclose(ax.lines[0].get_ydata(), [X[1, 0], Y[1, 0]])
+    assert_draws_steps(ax, X, Y)

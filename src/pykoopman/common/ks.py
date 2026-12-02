@@ -150,6 +150,9 @@ class ks:
         plt.show()
 
         # this is a pde problem so the number of snapshots are smaller than dof
+        # Fewer than three snapshots give fewer than three principal
+        # components. Draw the missing ones as zero.
+        u = np.pad(u, ((0, 0), (0, max(0, 3 - u.shape[1]))))
         pca_1, pca_2, pca_3 = u[:, 0], u[:, 1], u[:, 2]
         plt.figure(figsize=(6, 6))
         ax = plt.axes(projection=Axes3D.name)

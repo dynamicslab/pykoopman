@@ -132,3 +132,29 @@ def test_nlse_visualize_state_space(mock_show, nlse_model, soliton, clean_figure
         assert isinstance(ax, Axes3D)
         (line,) = ax.lines
         np.testing.assert_allclose(line.get_data_3d(), part(u[:, :3]).T)
+
+
+@pytest.mark.parametrize("n_snapshots", [1, 2])
+def test_nlse_visualize_state_space_few_snapshots(
+    n_snapshots, nlse_model, soliton, clean_figures
+):
+    # Fewer than three snapshots have fewer than three principal components.
+    # The components that the data lacks are drawn as zero.
+    X, _ = nlse_model.simulate(soliton, n_int=2 * n_snapshots, n_sample=2)
+    assert X.shape == (n_snapshots, N_STATES)
+    u, s, _ = np.linalg.svd(X, full_matrices=False)
+    pcs = np.zeros((n_snapshots, 3), dtype=complex)
+    pcs[:, :n_snapshots] = u
+
+    with patch("matplotlib.pyplot.show") as mock_show:
+        nlse_model.visualize_state_space(X)
+
+    assert mock_show.call_count == 3
+    spectrum, real_part, imag_part = (plt.figure(n).axes for n in plt.get_fignums())
+    (ax,) = spectrum
+    (line,) = ax.lines
+    np.testing.assert_allclose(line.get_ydata(), s)
+    for axes, part in ((real_part, np.real), (imag_part, np.imag)):
+        (ax,) = axes
+        (line,) = ax.lines
+        np.testing.assert_allclose(line.get_data_3d(), part(pcs).T)
