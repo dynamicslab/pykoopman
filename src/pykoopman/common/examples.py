@@ -395,6 +395,10 @@ class torus_dynamics:
             freq_max (int, optional): Maximum frequency. Default is 15.
             noisemag (float, optional): Magnitude of noise. Default is 0.0.
 
+        Raises:
+            ValueError: If `sparsity` is larger than the number of distinct
+                wavenumber pairs, ceil(n_states / (freq_max + 1))**2.
+
         """
         self.n_states = n_states
         self.sparsity = sparsity
@@ -406,7 +410,25 @@ class torus_dynamics:
         """
         Sets up the dynamics.
 
+        Raises:
+            ValueError: If `sparsity` is larger than the number of distinct
+                wavenumber pairs, ceil(n_states / (freq_max + 1))**2.
+
         """
+        # Each wavenumber below is ceil(rand * n_states / (freq_max + 1)) with
+        # rand in [0, 1), so it takes one of ceil(n_states / (freq_max + 1))
+        # values. The loop that redraws a pair already in use never ends when
+        # sparsity asks for more distinct pairs than that.
+        n_pairs = int(np.ceil(self.n_states / (self.freq_max + 1))) ** 2
+        if self.sparsity > n_pairs:
+            raise ValueError(
+                f"sparsity={self.sparsity} exceeds the {n_pairs} distinct "
+                f"wavenumber pairs that n_states={self.n_states} and "
+                f"freq_max={self.freq_max} allow "
+                "(ceil(n_states / (freq_max + 1))**2). Use a sparsity of at most "
+                f"{n_pairs}, a larger n_states or a smaller freq_max."
+            )
+
         # Initialization in the Fourier space
         xhat = np.zeros((self.n_states, self.n_states), complex)
         # Index of nonzero frequency components
