@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from unittest.mock import patch
 
 import matplotlib.pyplot as plt
@@ -419,6 +420,73 @@ def test_linear_2d_dynamics_visualize_modes_short_order(clean_figures):
 def torus():
     # A small torus keeps the surfaces cheap: 31 x 31 faces for each mode.
     return torus_dynamics(n_states=32, sparsity=3, freq_max=3)
+
+
+@pytest.fixture
+def bounded_rand(monkeypatch):
+    # torus_dynamics.setup() redraws a wavenumber pair until it finds one that
+    # is not in use yet, and loops forever once none is left. Fail the test
+    # after far more draws than any satisfiable setup needs, instead of hanging.
+    rand = np.random.rand
+    n_calls = 0
+
+    def counted_rand(*args):
+        nonlocal n_calls
+        n_calls += 1
+        if n_calls > 10_000:
+            pytest.fail("torus_dynamics.setup() kept drawing wavenumber pairs")
+        return rand(*args)
+
+    monkeypatch.setattr(np.random, "rand", counted_rand)
+
+
+@pytest.mark.parametrize(
+    "n_states, freq_max, pairs",
+    [
+        # 8 / (3 + 1) = 2, so each wavenumber is 1 or 2.
+        (8, 3, {(1, 1), (1, 2), (2, 1), (2, 2)}),
+        # 10 / (3 + 1) = 2.5 rounds up, so each wavenumber is 1, 2 or 3.
+        (
+            10,
+            3,
+            {(1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3), (3, 1), (3, 2), (3, 3)},
+        ),
+    ],
+)
+def test_torus_dynamics_sparsity_equal_to_the_number_of_pairs(
+    bounded_rand, n_states, freq_max, pairs
+):
+    # With one nonzero Fourier coefficient for every available pair, setup()
+    # has to place each pair exactly once.
+    torus = torus_dynamics(n_states=n_states, sparsity=len(pairs), freq_max=freq_max)
+
+    assert {tuple(row) for row in torus.J.tolist()} == pairs
+
+
+@pytest.mark.parametrize(
+    "n_states, freq_max, sparsity, n_pairs", [(8, 3, 5, 4), (10, 3, 10, 9)]
+)
+def test_torus_dynamics_rejects_sparsity_above_the_number_of_pairs(
+    bounded_rand, n_states, freq_max, sparsity, n_pairs
+):
+    with pytest.raises(ValueError) as excinfo:
+        torus_dynamics(n_states=n_states, sparsity=sparsity, freq_max=freq_max)
+
+    message = str(excinfo.value)
+    assert f"n_states={n_states}" in message
+    assert f"freq_max={freq_max}" in message
+    assert f"sparsity={sparsity}" in message
+    assert re.search(rf"\b{n_pairs}\b", message)
+
+
+def test_torus_dynamics_setup_rejects_sparsity_raised_after_construction(
+    bounded_rand,
+):
+    torus = torus_dynamics(n_states=8, sparsity=4, freq_max=3)
+    torus.sparsity = 5
+
+    with pytest.raises(ValueError, match="sparsity=5"):
+        torus.setup()
 
 
 def test_torus_dynamics_viz_setup(torus):
