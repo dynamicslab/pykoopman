@@ -357,10 +357,18 @@ class DissipativeKoopmanOperator(BaseKoopmanOperator):
         """
         Computes the Koopman operator.
 
+        The diagonal of K is -abs(diagonal). The symmetric part of K is then
+        negative semidefinite for any parameter values, so exp(dt K) does not
+        expand any vector. The parameter is initialized nonpositive, where
+        -abs(diagonal) equals diagonal. The value is computed with torch.where
+        rather than torch.abs, so that an entry at exactly 0 still has a
+        gradient.
+
         Returns:
             The Koopman operator.
         """
-        return torch.diag(self.diagonal) + self.off_diagonal - self.off_diagonal.t()
+        diagonal = torch.where(self.diagonal > 0, -self.diagonal, self.diagonal)
+        return torch.diag(diagonal) + self.off_diagonal - self.off_diagonal.t()
 
 
 class DLKoopmanRegressor(L.LightningModule):
@@ -1343,6 +1351,15 @@ class NNDMD(BaseRegressor):
 
         # trainer starts to train
         self.trainer.fit(self._regressor, self.dm)
+
+        # A Dissipative operator uses -abs(diagonal) in K, so training can leave
+        # the stored parameter positive. Storing -abs(diagonal) leaves K unchanged
+        # and makes the stored parameter the diagonal of K, which is how earlier
+        # releases read it when they load a saved model.
+        propagator = self._regressor._koopman_propagator
+        if isinstance(propagator, DissipativeKoopmanOperator):
+            with torch.no_grad():
+                propagator.diagonal.copy_(-propagator.diagonal.abs())
 
         # compute Koopman operator information
         self._state_matrix_ = (
