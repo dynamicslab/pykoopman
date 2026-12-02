@@ -850,6 +850,54 @@ class InverseTensorNormalize(nn.Module):
         return f"{self.__class__.__name__}(mean={self.mean}, std={self.std})"
 
 
+class _ValidationDataLoader(DataLoader):
+    """A DataLoader whose passes over the data draw no random numbers.
+
+    Each pass over a DataLoader draws a seed from the global torch generator, even
+    when nothing is shuffled. The same generator shuffles the training data of
+    every epoch, so with that draw a fit with validation data would see the
+    training data in another order from the second epoch on than the same fit
+    without them. Here the draw is made on a fork of the global generator, which
+    is then discarded. Giving the loader a `torch.Generator` would avoid the draw
+    too, but a generator cannot be pickled, and a fitted NNDMD keeps the trainer
+    that holds this loader.
+    """
+
+    def __iter__(self):
+        with torch.random.fork_rng(devices=[]):
+            return super().__iter__()
+
+
+def _check_validation_trajectories(trajectories, n_features):
+    """Raise a ValueError for a validation trajectory that cannot be evaluated.
+
+    Validation data are read only after training has started, so without this
+    check a malformed trajectory fails inside the trainer with an unrelated shape
+    error from numpy or torch.
+
+    Args:
+        trajectories (list): The validation trajectories given to `NNDMD.fit`.
+        n_features (int): The number of columns each trajectory needs, which is
+            the input size of the encoder.
+
+    Raises:
+        ValueError: If a trajectory is not a 2D array with `n_features` columns,
+            or has fewer than 2 states and so nothing to predict.
+    """
+    for i, trajectory in enumerate(trajectories):
+        shape = np.shape(trajectory)
+        if len(shape) != 2 or shape[1] != n_features:
+            raise ValueError(
+                f"validation trajectory {i} has shape {shape}, but it needs to be "
+                f"a 2D array with {n_features} columns, the input size of the encoder"
+            )
+        if shape[0] < 2:
+            raise ValueError(
+                f"validation trajectory {i} has {shape[0]} state, but at least 2 "
+                "states are needed to evaluate a prediction"
+            )
+
+
 class SeqDataModule(L.LightningDataModule):
     """
     Class for creating sequence data dataloader for training and validation.
@@ -1056,7 +1104,7 @@ class SeqDataModule(L.LightningDataModule):
         """
         if self.data_val is None:
             return []
-        return DataLoader(
+        return _ValidationDataLoader(
             self.val_dataset, self.batch_size, shuffle=False, collate_fn=self.collate_fn
         )
 
@@ -1267,13 +1315,17 @@ class NNDMD(BaseRegressor):
                 data in its second half. If `x` and `y` are both lists of 2D numpy
                 arrays, `y` holds validation trajectories instead: the model is not
                 trained on them, and their losses are logged after each training
-                epoch as `val_loss`, `val_rec_loss` and `val_rnn_loss`. Defaults to
-                `None`.
+                epoch as `val_loss`, `val_rec_loss` and `val_rnn_loss`. Each
+                validation trajectory needs at least 2 states, and as many columns
+                as the encoder's `input_size`. Defaults to `None`.
             dt (float, optional): The time step used to generate `x`.
                 Defaults to `None`.
 
         Returns:
             None. The fitted model is stored in the class attribute `_regressor`.
+
+        Raises:
+            ValueError: If a validation trajectory cannot be evaluated.
         """
         # build trainer. Validation data come as a second list of trajectories
         # (case 4 below). Without them the validation loop is switched off, unless
@@ -1336,6 +1388,7 @@ class NNDMD(BaseRegressor):
 
         # case 4: x, y are two lists of trajectories, we have validation data
         elif isinstance(x, list) and isinstance(y, list):
+            _check_validation_trajectories(y, self.n_input_features_)
             self.dm = SeqDataModule(
                 x,
                 y,
