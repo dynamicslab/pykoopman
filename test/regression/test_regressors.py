@@ -62,12 +62,39 @@ def _validation_spirals():
     return [_spiral([0.7, 0.7], 30), _spiral([-0.5, 0.8], 22)]
 
 
-def _fit_nndmd_to_spirals(lbfgs, validation, **trainer_kwargs):
-    """fit a small NNDMD for one epoch, with or without validation trajectories
+def _small_nndmd(lbfgs, batch_size=32, max_epochs=1, **trainer_kwargs):
+    """return the small NNDMD that the validation tests fit to the spirals"""
+    return NNDMD(
+        look_forward=2,
+        config_encoder=dict(
+            input_size=2, hidden_sizes=[8], output_size=3, activations="tanh"
+        ),
+        config_decoder=dict(
+            input_size=3, hidden_sizes=[8], output_size=2, activations="linear"
+        ),
+        batch_size=batch_size,
+        lbfgs=lbfgs,
+        normalize=False,
+        trainer_kwargs=dict(
+            max_epochs=max_epochs,
+            accelerator="cpu",
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            enable_checkpointing=False,
+            logger=False,
+            **trainer_kwargs,
+        ),
+    )
 
-    With look_forward=2 the training spirals give 32 samples, which is one batch
-    and so one optimizer step, and the validation spirals give 48 samples, which
-    are two batches of different size.
+
+def _fit_nndmd_to_spirals(
+    lbfgs, validation, batch_size=32, max_epochs=1, **trainer_kwargs
+):
+    """fit a small NNDMD, with or without validation trajectories
+
+    With look_forward=2 the training spirals give 32 samples, which with the
+    default batch_size is one batch and so one optimizer step per epoch, and the
+    validation spirals give 48 samples, which are two batches of different size.
 
     The global torch generator draws the initial weights and shuffles the
     training data, so it is seeded before the model is built. Its state is
@@ -77,27 +104,7 @@ def _fit_nndmd_to_spirals(lbfgs, validation, **trainer_kwargs):
     rng_state = torch.get_rng_state()
     torch.manual_seed(0)
     try:
-        regressor = NNDMD(
-            look_forward=2,
-            config_encoder=dict(
-                input_size=2, hidden_sizes=[8], output_size=3, activations="tanh"
-            ),
-            config_decoder=dict(
-                input_size=3, hidden_sizes=[8], output_size=2, activations="linear"
-            ),
-            batch_size=32,
-            lbfgs=lbfgs,
-            normalize=False,
-            trainer_kwargs=dict(
-                max_epochs=1,
-                accelerator="cpu",
-                enable_progress_bar=False,
-                enable_model_summary=False,
-                enable_checkpointing=False,
-                logger=False,
-                **trainer_kwargs,
-            ),
-        )
+        regressor = _small_nndmd(lbfgs, batch_size, max_epochs, **trainer_kwargs)
         regressor.fit(
             _training_spirals(), _validation_spirals() if validation else None
         )
@@ -144,23 +151,83 @@ def test_nndmd_logs_losses_on_validation_trajectories(lbfgs):
     assert float(metrics["val_loss"]) == pytest.approx(rnn_loss + rec_loss, rel=1e-4)
 
 
+@pytest.mark.parametrize(
+    "batch_size, max_epochs", [(32, 1), (8, 3)], ids=["one-epoch", "three-epochs"]
+)
 @pytest.mark.parametrize("lbfgs", [False, True], ids=["adam", "lbfgs"])
-def test_nndmd_validation_trajectories_do_not_train_the_model(lbfgs):
+def test_nndmd_validation_trajectories_do_not_train_the_model(
+    lbfgs, batch_size, max_epochs
+):
     """test if validation trajectories leave the trained model as it is
 
-    Validation only evaluates the model, so one epoch on the same training data
-    from the same seed has to give exactly the same encoder, Koopman matrix and
-    decoder with and without validation data. This holds for one epoch only: a
-    pass over the validation data draws from the global torch generator, so the
-    training data of a second epoch would be shuffled in another order.
+    Validation only evaluates the model, so the same training data from the same
+    seed have to give exactly the same encoder, Koopman matrix and decoder with
+    and without validation data. Over several epochs of several batches this also
+    needs the validation passes to leave the global torch generator alone, since
+    that generator shuffles the training data of every epoch.
     """
-    with_validation = _fit_nndmd_to_spirals(lbfgs, validation=True)
-    without_validation = _fit_nndmd_to_spirals(lbfgs, validation=False)
+    with_validation = _fit_nndmd_to_spirals(lbfgs, True, batch_size, max_epochs)
+    without_validation = _fit_nndmd_to_spirals(lbfgs, False, batch_size, max_epochs)
 
     x = _spiral([1.0, 0.0], 18)
     np.testing.assert_array_equal(with_validation.phi(x.T), without_validation.phi(x.T))
     np.testing.assert_array_equal(with_validation.A, without_validation.A)
     np.testing.assert_array_equal(with_validation.C, without_validation.C)
+
+
+def test_nndmd_reading_validation_data_draws_no_random_numbers():
+    """test if a pass over the validation data leaves the global torch generator
+
+    The validation data are read in order, but a DataLoader draws a seed from the
+    global torch generator whenever a pass over its data starts. That generator
+    also shuffles the training data, so one draw per validation pass would change
+    the order of every later training epoch.
+    """
+    loader = _fit_nndmd_to_spirals(lbfgs=False, validation=True).dm.val_dataloader()
+
+    state = torch.get_rng_state()
+    for _ in range(2):
+        for _ in loader:
+            pass
+    assert torch.equal(torch.get_rng_state(), state)
+
+
+@pytest.mark.parametrize("lbfgs", [False, True], ids=["adam", "lbfgs"])
+def test_nndmd_fitted_with_validation_trajectories_can_be_pickled(lbfgs):
+    """test if a fit with validation data can be pickled and predicts the same
+
+    The fitted regressor keeps its trainer, and with it the loader of the
+    validation data, so that loader must not hold anything that cannot be
+    pickled, such as its own torch.Generator.
+    """
+    regressor = _fit_nndmd_to_spirals(lbfgs, validation=True)
+    restored = pickle.loads(pickle.dumps(regressor))
+
+    x = _spiral([1.0, 0.0], 18)
+    np.testing.assert_array_equal(restored.predict(x), regressor.predict(x))
+
+
+@pytest.mark.parametrize(
+    "trajectory, message",
+    [
+        (np.random.RandomState(0).rand(20, 3), "2 columns"),
+        (np.random.RandomState(0).rand(20), "2 columns"),
+        (np.array([[0.3, 0.4]]), "at least 2 states"),
+    ],
+    ids=["three-columns", "one-dimensional", "single-state"],
+)
+def test_nndmd_rejects_validation_trajectories_it_cannot_evaluate(trajectory, message):
+    """test if fit names a validation trajectory it cannot evaluate
+
+    The validation data are read only after training has started. A trajectory
+    whose rows do not hold the 2 states of the spirals, or with a single state
+    and so nothing to predict, would make the trainer fail with a shape error
+    from deep inside torch. fit has to say which trajectory is wrong, and why,
+    before it trains.
+    """
+    validation = [_spiral([0.7, 0.7], 30), trajectory]
+    with pytest.raises(ValueError, match=message):
+        _small_nndmd(lbfgs=False).fit(_training_spirals(), validation)
 
 
 def test_nndmd_without_validation_trajectories_does_not_try_to_validate(recwarn):
