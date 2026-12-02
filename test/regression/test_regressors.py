@@ -217,6 +217,72 @@ def test_fit_regressors(data_xy, regressor):
     regressor.fit(x, y)
 
 
+@pytest.mark.parametrize("normalize", [False, True], ids=["raw", "normalized"])
+def test_nndmd_include_state_keeps_state_in_observables(normalize):
+    """test if include_state=True makes the state the first observables
+
+    The encoder then returns the state it is given in its first input_size
+    outputs and learns the other output_size - input_size. With normalize=True
+    it is given the state divided by normalize_std_factor (2 by default) times
+    the standard deviation of the training data.
+    """
+    t = np.linspace(0, 2 * np.pi, 50, endpoint=False)
+    x = np.stack((np.cos(t), np.sin(t)), axis=1)
+    regressor = NNDMD(
+        look_forward=1,
+        config_encoder=dict(
+            input_size=2, hidden_sizes=[8], output_size=5, activations="tanh"
+        ),
+        config_decoder=dict(
+            input_size=5, hidden_sizes=[8], output_size=2, activations="linear"
+        ),
+        batch_size=64,
+        normalize=normalize,
+        include_state=True,
+        trainer_kwargs=dict(
+            max_epochs=1,
+            accelerator="cpu",
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            enable_checkpointing=False,
+            logger=False,
+        ),
+    )
+    regressor.fit([x])
+
+    phi = regressor.phi(x.T)
+
+    state = x / (2.0 * x.std(axis=0)) if normalize else x
+    assert phi.shape == (5, 50)
+    np.testing.assert_allclose(phi[:2], state.T, rtol=1e-5)
+
+
+@pytest.mark.parametrize("output_size", [2, 1], ids=["equal", "smaller"])
+def test_nndmd_include_state_needs_a_learned_observable(output_size):
+    """test if include_state=True is rejected when the encoder has no output left
+    for a learned observable
+
+    The state takes the first input_size outputs of the encoder, so output_size
+    has to be larger than input_size.
+    """
+    with pytest.raises(ValueError, match="include_state"):
+        NNDMD(
+            config_encoder=dict(
+                input_size=2,
+                hidden_sizes=[8],
+                output_size=output_size,
+                activations="tanh",
+            ),
+            config_decoder=dict(
+                input_size=output_size,
+                hidden_sizes=[8],
+                output_size=2,
+                activations="linear",
+            ),
+            include_state=True,
+        )
+
+
 @pytest.mark.parametrize(
     "data_xy",
     [

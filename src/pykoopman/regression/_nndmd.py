@@ -86,9 +86,17 @@ class FFNN(nn.Module):
         hidden_sizes (list): A list of the sizes of the hidden layers.
         output_size (int): The size of the output layer.
         activations (str): A string for activation functions for every layer.
+        include_state (bool): Whether to return the input in front of the learned
+            outputs. If True, the first `input_size` outputs are the input itself
+            and only the other `output_size - input_size` outputs are learned, so
+            `output_size` must be larger than `input_size`. Defaults to False.
 
     Attributes:
         layers (nn.ModuleList): A list of the neural network layers.
+
+    Raises:
+        ValueError: If `include_state` is True and `output_size` is not larger than
+            `input_size`.
     """
 
     def __init__(
@@ -108,6 +116,13 @@ class FFNN(nn.Module):
         # whether to directly encode state in observables
         self.include_state = include_state
         if self.include_state:
+            if output_size <= input_size:
+                raise ValueError(
+                    "`include_state=True` needs `output_size` > `input_size`: the "
+                    "input fills the first `input_size` outputs and at least one "
+                    "more output is needed for a learned observable. Got "
+                    f"input_size={input_size} and output_size={output_size}."
+                )
             output_size_ = output_size - input_size
         else:
             output_size_ = output_size
@@ -1147,6 +1162,12 @@ class NNDMD(BaseRegressor):
             (default: 'equal').
         normalize_std_factor (float): Standard deviation factor for normalization
             (default: 2.0).
+        include_state (bool): Whether the encoder returns the state in front of the
+            learned observables. If True, the first `config_encoder["input_size"]`
+            observables are the state as the encoder receives it (normalized when
+            `normalize` is True) and only the other ones are learned, so
+            `config_encoder["output_size"]` must be larger than
+            `config_encoder["input_size"]` (default: False).
         trainer_kwargs (dict): Arguments for the `pytorch_lightning.Trainer`
             (default: {}).
 
@@ -1202,7 +1223,14 @@ class NNDMD(BaseRegressor):
 
         # build DLK regressor
         self._regressor = DLKoopmanRegressor(
-            mode, dt, look_forward, config_encoder, config_decoder, lbfgs, std_koopman
+            mode,
+            dt,
+            look_forward,
+            config_encoder,
+            config_decoder,
+            lbfgs,
+            std_koopman,
+            include_state=include_state,
         )
 
     def fit(self, x, y=None, dt=None):
