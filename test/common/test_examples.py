@@ -268,6 +268,22 @@ def clean_figures():
     plt.close("all")
 
 
+def assert_columns_show_modes(fig, x, phi, eigvals, modes):
+    # Column j of the figure from visualize_modes shows mode modes[j]: its
+    # eigenvalue in the title of the top row, and the real (top) and imaginary
+    # (bottom) part of phi[:, modes[j]] as the colours of a scatter over x.
+    assert len(fig.axes) == 2 * len(modes)
+    axs = np.array(fig.axes).reshape(2, len(modes))
+    for j, i in enumerate(modes):
+        assert axs[0, j].get_title() == r"$\lambda$=" + f"{eigvals[i]:2.3f}"
+        (real_part,) = axs[0, j].collections
+        (imag_part,) = axs[1, j].collections
+        np.testing.assert_allclose(real_part.get_offsets(), x.T)
+        np.testing.assert_allclose(imag_part.get_offsets(), x.T)
+        np.testing.assert_allclose(real_part.get_array(), np.real(phi[:, i]))
+        np.testing.assert_allclose(imag_part.get_array(), np.imag(phi[:, i]))
+
+
 def test_linear_2d_dynamics_visualize_modes(clean_figures):
     sys = Linear2Ddynamics()
     A = np.array([[0.8, -0.05], [0, 0.7]])
@@ -324,6 +340,49 @@ def test_linear_2d_dynamics_visualize_modes_single_mode(clean_figures):
     (imag_part,) = bottom.collections
     np.testing.assert_allclose(real_part.get_array(), phi[:, 0])
     np.testing.assert_allclose(imag_part.get_array(), 0.0)
+
+
+def test_linear_2d_dynamics_visualize_modes_draws_ten_modes_at_most(clean_figures):
+    rng = np.random.default_rng(0)
+    x = rng.random((2, 30))
+    phi = rng.random((30, 12)) + 1j * rng.random((30, 12))
+    eigvals = np.linspace(1.0, 0.2, 12)
+
+    Linear2Ddynamics().visualize_modes(x, phi, eigvals)
+
+    assert len(plt.get_fignums()) == 1
+    assert_columns_show_modes(plt.gcf(), x, phi, eigvals, list(range(10)))
+
+
+def test_linear_2d_dynamics_visualize_modes_long_order(clean_figures):
+    # An order longer than ten entries is drawn up to its tenth entry, like the
+    # modes without an order. The tutorial on Koopman eigenfunctions of a 2D
+    # linear system passes such an order once its observables give 15 modes.
+    rng = np.random.default_rng(1)
+    x = rng.random((2, 30))
+    phi = rng.random((30, 12)) + 1j * rng.random((30, 12))
+    eigvals = np.linspace(1.0, 0.2, 12)
+    order = [11, 3, 7, 0, 9, 5, 2, 10, 1, 8, 6, 4]
+
+    Linear2Ddynamics().visualize_modes(x, phi, eigvals, order=order)
+
+    assert len(plt.get_fignums()) == 1
+    first_ten = [11, 3, 7, 0, 9, 5, 2, 10, 1, 8]
+    assert_columns_show_modes(plt.gcf(), x, phi, eigvals, first_ten)
+
+
+def test_linear_2d_dynamics_visualize_modes_short_order(clean_figures):
+    # An order shorter than the number of modes draws one column for each of
+    # its entries and no empty columns.
+    rng = np.random.default_rng(2)
+    x = rng.random((2, 30))
+    phi = rng.random((30, 5)) + 1j * rng.random((30, 5))
+    eigvals = np.array([0.9, 0.8, 0.7, 0.6, 0.5])
+
+    Linear2Ddynamics().visualize_modes(x, phi, eigvals, order=[3, 1])
+
+    assert len(plt.get_fignums()) == 1
+    assert_columns_show_modes(plt.gcf(), x, phi, eigvals, [3, 1])
 
 
 @pytest.fixture

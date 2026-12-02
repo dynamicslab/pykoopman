@@ -307,15 +307,17 @@ class Linear2Ddynamics:
             x (numpy.ndarray): State data.
             phi (numpy.ndarray): Eigenvectors.
             eigvals (numpy.ndarray): Eigenvalues.
-            order (list, optional): Order of the modes to visualize. Default is None.
+            order (list, optional): Indices of the modes to draw, one column
+                each, at most ten. Default is None, which draws the first ten
+                modes.
 
         """
-        n_modes = min(10, phi.shape[1])
-        fig, axs = plt.subplots(2, n_modes, figsize=(3 * n_modes, 6), squeeze=False)
         if order is None:
-            index_list = range(n_modes)
+            index_list = range(min(10, phi.shape[1]))
         else:
-            index_list = order
+            index_list = list(order)[:10]
+        n_modes = len(index_list)
+        fig, axs = plt.subplots(2, n_modes, figsize=(3 * n_modes, 6), squeeze=False)
         j = 0
         for i in index_list:
             axs[0, j].scatter(
