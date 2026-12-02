@@ -5,6 +5,7 @@ from unittest.mock import patch
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from mpl_toolkits.mplot3d import Axes3D
 from pykoopman.common import vbe
 
 
@@ -84,21 +85,46 @@ def test_vbe_collect_one_trajectory_data(vbe_model):
 
 
 @patch("matplotlib.pyplot.show")
-def test_vbe_visualize_data(mock_show, vbe_model):
-    x0 = np.exp(-(vbe_model.x**2))
-    n_int = 10
-    n_sample = 5
-    X, t = vbe_model.simulate(x0, n_int, n_sample)
+def test_vbe_visualize_data(mock_show, vbe_model, clean_figures):
+    n_snapshots = 5
+    X, t = vbe_model.simulate(np.exp(-(vbe_model.x**2)), n_int=20, n_sample=4)
 
     vbe_model.visualize_data(vbe_model.x, t, X)
-    mock_show.assert_called()
+
+    mock_show.assert_called_once()
+    assert len(plt.get_fignums()) == 1
+    (ax,) = plt.gcf().axes
+    assert isinstance(ax, Axes3D)
+    assert ax.get_xlabel() == r"$x$"
+    assert ax.get_zlabel() == r"time $t$"
+    # One curve of u over x for each snapshot, placed at its time.
+    assert len(ax.lines) == n_snapshots
+    for i, line in enumerate(ax.lines):
+        xs, ys, zs = line.get_data_3d()
+        np.testing.assert_allclose(xs, vbe_model.x)
+        np.testing.assert_allclose(ys, X[i])
+        np.testing.assert_allclose(zs, t[i])
 
 
 @patch("matplotlib.pyplot.show")
-def test_vbe_visualize_state_space(mock_show, vbe_model):
-    X = np.random.rand(10, vbe_model.n_states)
+def test_vbe_visualize_state_space(mock_show, vbe_model, clean_figures):
+    X = np.random.default_rng(0).random((10, vbe_model.n_states))
+    u, s, _ = np.linalg.svd(X, full_matrices=False)
+
     vbe_model.visualize_state_space(X)
-    mock_show.assert_called()
+
+    # One figure for the singular values, then one for the trajectory along
+    # the leading three principal components.
+    assert mock_show.call_count == 2
+    spectrum, pca = (plt.figure(n).axes for n in plt.get_fignums())
+    (ax,) = spectrum
+    assert ax.get_yscale() == "log"
+    (line,) = ax.lines
+    np.testing.assert_allclose(line.get_ydata(), s)
+    (ax,) = pca
+    assert isinstance(ax, Axes3D)
+    (line,) = ax.lines
+    np.testing.assert_allclose(line.get_data_3d(), u[:, :3].T)
 
 
 @pytest.mark.parametrize("n_snapshots", [1, 2])
