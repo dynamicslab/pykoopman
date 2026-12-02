@@ -152,9 +152,10 @@ def test_nndmd_logs_losses_on_validation_trajectories(lbfgs):
 
 
 @pytest.mark.parametrize(
-    "batch_size, max_epochs", [(32, 1), (8, 3)], ids=["one-epoch", "three-epochs"]
+    "lbfgs, batch_size, max_epochs",
+    [(False, 32, 1), (True, 32, 1), (False, 8, 3)],
+    ids=["adam-one-epoch", "lbfgs-one-epoch", "adam-three-epochs"],
 )
-@pytest.mark.parametrize("lbfgs", [False, True], ids=["adam", "lbfgs"])
 def test_nndmd_validation_trajectories_do_not_train_the_model(
     lbfgs, batch_size, max_epochs
 ):
@@ -165,6 +166,12 @@ def test_nndmd_validation_trajectories_do_not_train_the_model(
     and without validation data. Over several epochs of several batches this also
     needs the validation passes to leave the global torch generator alone, since
     that generator shuffles the training data of every epoch.
+
+    The three-epoch case uses Adam only. With four L-BFGS steps per epoch, 25 of
+    200 seeds made this fit diverge on Windows, and which seeds diverge depends
+    on rounding, so a seed that passes on one platform can fail on another.
+    test_nndmd_reading_validation_data_draws_no_random_numbers checks the
+    validation loader itself, which both optimizers share.
     """
     with_validation = _fit_nndmd_to_spirals(lbfgs, True, batch_size, max_epochs)
     without_validation = _fit_nndmd_to_spirals(lbfgs, False, batch_size, max_epochs)
