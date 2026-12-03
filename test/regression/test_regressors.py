@@ -1,6 +1,7 @@
 """Tests for pykoopman.regression objects and methods."""
 from __future__ import annotations
 
+import copy
 import pickle
 
 import numpy as np
@@ -15,6 +16,7 @@ from pykoopman.regression import NNDMD
 from pykoopman.regression import PyDMDRegressor
 from pykoopman.regression._nndmd import DissipativeKoopmanOperator
 from sklearn.gaussian_process.kernels import RBF
+from sklearn.model_selection import GridSearchCV
 
 
 class RegressorWithoutFit:
@@ -666,3 +668,242 @@ def test_dissipative_nndmd_stores_the_diagonal_of_k():
     torch.testing.assert_close(
         operator.diagonal.detach(), torch.tensor([-0.5, -0.5]), rtol=0, atol=0.05
     )
+
+
+# a new value for each parameter that the network of _small_nndmd is built from
+NEW_NETWORK_PARAMS = dict(
+    mode="Hamiltonian",
+    dt=0.5,
+    look_forward=3,
+    config_encoder=dict(
+        input_size=2, hidden_sizes=[8, 8], output_size=3, activations="tanh"
+    ),
+    config_decoder=dict(
+        input_size=3, hidden_sizes=[8, 8], output_size=2, activations="linear"
+    ),
+    lbfgs=True,
+    std_koopman=0.01,
+    include_state=True,
+)
+
+
+def _assert_same_model(regressor, expected):
+    """check that two fitted regressors have exactly the same network"""
+    x = _spiral([1.0, 0.0], 18)
+    np.testing.assert_array_equal(regressor.phi(x.T), expected.phi(x.T))
+    np.testing.assert_array_equal(regressor.A, expected.A)
+    np.testing.assert_array_equal(regressor.C, expected.C)
+
+
+@pytest.mark.usefixtures("torch_seed")
+@pytest.mark.parametrize("name", NEW_NETWORK_PARAMS)
+def test_nndmd_fit_after_set_params_gives_the_model_of_the_constructor(name):
+    """test if a parameter that set_params has changed reaches the network
+
+    The constructor builds the network from its arguments, and set_params changes
+    a parameter later. The next fit then has to give exactly the model that a
+    regressor constructed with the new value gives, also if the regressor was
+    already fitted with the old value. A network draws its weights from the global
+    torch generator when it is built, so the generator is seeded before that fit
+    for one regressor, and before the constructor for the other.
+
+    One more fit, without a training step, has to leave the model as it is.
+    """
+    params = _small_nndmd(lbfgs=False).get_params()
+    new_param = {name: NEW_NETWORK_PARAMS[name]}
+
+    changed = NNDMD(**params)
+    changed.fit(_training_spirals())
+    changed.set_params(**new_param)
+    torch.manual_seed(1)
+    changed.fit(_training_spirals())
+
+    torch.manual_seed(1)
+    constructed = NNDMD(**{**params, **new_param})
+    constructed.fit(_training_spirals())
+    _assert_same_model(changed, constructed)
+
+    changed.set_params(trainer_kwargs=dict(params["trainer_kwargs"], max_epochs=0))
+    changed.fit(_training_spirals())
+    _assert_same_model(changed, constructed)
+
+
+@pytest.mark.usefixtures("torch_seed")
+def test_nndmd_fit_uses_config_dicts_that_were_changed_in_place():
+    """test if a change inside config_encoder and config_decoder reaches the network
+
+    The regressor holds the same two dicts as before, so only a copy of their old
+    content can tell that they have changed.
+    """
+    regressor = _small_nndmd(lbfgs=False)
+    regressor.config_encoder["output_size"] = 4
+    regressor.config_decoder["input_size"] = 4
+    regressor.fit(_training_spirals())
+    assert regressor.A.shape == (4, 4)
+
+
+@pytest.mark.usefixtures("torch_seed")
+def test_koopman_set_params_reaches_the_network_of_nndmd():
+    """test if a parameter of NNDMD can be changed through pk.Koopman"""
+    model = pk.Koopman(regressor=_small_nndmd(lbfgs=False))
+    model.set_params(regressor__include_state=True)
+    x = _spiral([1.0, 0.0], 18)
+    model.fit(x)
+    np.testing.assert_allclose(model.phi(x.T)[:2], x.T, rtol=1e-6)
+
+
+@pytest.mark.usefixtures("torch_seed")
+def test_nndmd_grid_search_fits_each_candidate_with_its_own_parameters():
+    """test if the candidates of GridSearchCV are different models
+
+    GridSearchCV clones the regressor and then sets the parameters of a candidate.
+    The Koopman matrix of a Hamiltonian model is orthogonal whatever its weights
+    are, and the one of a Standard model is not, so the distance from an orthogonal
+    matrix tells which mode a candidate was fitted with.
+    """
+
+    def distance_from_orthogonal(regressor, trajectories):
+        return np.linalg.norm(regressor.A @ regressor.A.T - np.eye(3))
+
+    search = GridSearchCV(
+        _small_nndmd(lbfgs=False),
+        {"mode": ["Standard", "Hamiltonian"]},
+        scoring=distance_from_orthogonal,
+        cv=2,
+        refit=False,
+        error_score="raise",
+    )
+    search.fit(_training_spirals())
+
+    standard, hamiltonian = search.cv_results_["mean_test_score"]
+    assert standard > 1e-2
+    assert hamiltonian < 1e-3
+
+
+@pytest.mark.usefixtures("torch_seed")
+@pytest.mark.parametrize(
+    "hidden_sizes", [[8, 8], np.array([8, 8])], ids=["list", "array"]
+)
+def test_nndmd_second_fit_continues_from_the_trained_weights(hidden_sizes):
+    """test if fit keeps the network when none of its parameters has changed
+
+    The second fit takes no training step, so it has to leave the model exactly as
+    the first one has trained it. batch_size and trainer_kwargs do change before
+    it, but the network does not depend on them. The hidden sizes can be an array,
+    and comparing dicts that hold arrays with == raises an error.
+    """
+    params = _small_nndmd(lbfgs=False).get_params()
+    params["config_encoder"] = dict(params["config_encoder"], hidden_sizes=hidden_sizes)
+    regressor = NNDMD(**params)
+    regressor.fit(_training_spirals())
+    trained = copy.deepcopy(regressor)
+
+    regressor.set_params(
+        batch_size=8, trainer_kwargs=dict(params["trainer_kwargs"], max_epochs=0)
+    )
+    regressor.fit(_training_spirals())
+    _assert_same_model(regressor, trained)
+
+
+@pytest.mark.usefixtures("torch_seed")
+def test_nndmd_fit_trains_a_network_that_was_put_into_the_regressor():
+    """test if fit keeps a network that was assigned to _regressor
+
+    Such a network can come from the checkpoint of an earlier fit, and it can have
+    been built from other parameters than the regressor. No parameter of the
+    regressor changes, so every fit has to train this network and not replace it.
+    """
+    network = _small_nndmd(lbfgs=False)._regressor
+    regressor = NNDMD(trainer_kwargs=_small_nndmd(lbfgs=False).trainer_kwargs)
+    regressor._regressor = network
+    for _ in range(2):
+        regressor.fit(_training_spirals())
+        assert regressor._regressor is network
+
+
+def _unpickled(regressor):
+    return pickle.loads(pickle.dumps(regressor))
+
+
+def _unpickled_from_1_2_4(regressor):
+    """return the regressor as if 1.2.4 had pickled it, without _network_params"""
+    regressor = _unpickled(regressor)
+    vars(regressor).pop("_network_params", None)
+    return regressor
+
+
+@pytest.mark.usefixtures("torch_seed")
+@pytest.mark.parametrize(
+    "copy_regressor", [copy.deepcopy, _unpickled, _unpickled_from_1_2_4]
+)
+def test_nndmd_copy_keeps_its_network_until_a_parameter_changes(copy_regressor):
+    """test if a copy of a fitted regressor is fitted again like the original
+
+    A fit without a training step has to leave the model of the copy as it is.
+    After mode is changed to Hamiltonian, the next fit has to give an orthogonal
+    Koopman matrix.
+    """
+    regressor = _small_nndmd(lbfgs=False)
+    regressor.fit(_training_spirals())
+
+    copied = copy_regressor(regressor)
+    copied.set_params(trainer_kwargs=dict(regressor.trainer_kwargs, max_epochs=0))
+    copied.fit(_training_spirals())
+    _assert_same_model(copied, regressor)
+
+    copied.set_params(mode="Hamiltonian")
+    copied.fit(_training_spirals())
+    np.testing.assert_allclose(copied.A @ copied.A.T, np.eye(3), atol=1e-3)
+
+
+@pytest.mark.usefixtures("torch_seed")
+def test_nndmd_fit_rejects_include_state_without_a_learned_observable():
+    """test if fit raises the error of the constructor and keeps the last model
+
+    include_state=True needs an encoder with more outputs than inputs. The
+    constructor checks this, and set_params can break it afterwards.
+    """
+    params = _small_nndmd(lbfgs=False).get_params()
+    params["normalize"] = True
+    params["config_encoder"] = dict(params["config_encoder"], output_size=2)
+    params["config_decoder"] = dict(params["config_decoder"], input_size=2)
+    with pytest.raises(ValueError, match="include_state") as constructor_error:
+        NNDMD(**{**params, "include_state": True})
+
+    regressor = NNDMD(**params)
+    regressor.fit(_training_spirals())
+    x = _spiral([1.0, 0.0], 18)
+    y = regressor.predict(x)
+
+    regressor.set_params(include_state=True)
+    with pytest.raises(ValueError) as fit_error:
+        regressor.fit(_training_spirals())
+    assert str(fit_error.value) == str(constructor_error.value)
+    np.testing.assert_array_equal(regressor.predict(x), y)
+
+
+@pytest.mark.usefixtures("torch_seed")
+@pytest.mark.parametrize(
+    "bad_data",
+    [
+        pytest.param(np.zeros(5), id="one-dimensional"),
+        pytest.param([np.zeros((5, 2), dtype=int)], id="integers"),
+        pytest.param([np.zeros((5, 3))], id="three-columns"),
+    ],
+)
+def test_nndmd_fit_that_fails_keeps_the_last_model(bad_data):
+    """test if a new network replaces the last one only after it has been trained
+
+    fit rejects the one-dimensional array itself. With the other data the trainer
+    fails, before or in the first training step. If the network was replaced by
+    then, predict would go on with one that was never trained.
+    """
+    regressor = _small_nndmd(lbfgs=False)
+    regressor.fit(_training_spirals())
+    x = _spiral([1.0, 0.0], 18)
+    y = regressor.predict(x)
+
+    regressor.set_params(mode="Hamiltonian")
+    with pytest.raises((ValueError, TypeError, RuntimeError)):
+        regressor.fit(bad_data)
+    np.testing.assert_array_equal(regressor.predict(x), y)

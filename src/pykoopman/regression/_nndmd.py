@@ -1212,6 +1212,17 @@ class SeqDataModule(L.LightningDataModule):
         return data_list
 
 
+def _same_value(a, b):
+    """Check if two parameter values are equal, also if they are dicts with arrays.
+
+    The hidden sizes in a config dict can be an array or a tensor, and `==` raises an
+    error for dicts that hold one, because it has no single truth value.
+    """
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same_value(a[key], b[key]) for key in a)
+    return np.array_equal(a, b)
+
+
 class NNDMD(BaseRegressor):
     """Implementation of Nonlinear Dynamic Mode Decomposition (NNDMD).
 
@@ -1253,6 +1264,11 @@ class NNDMD(BaseRegressor):
         The `n_samples_` attribute is meaningless for this class.
         The `dt` argument is only included to please the regressor class and has no
             real use.
+        Calling `fit` again continues from the current weights of the network. If
+            `mode`, `dt`, `look_forward`, `config_encoder`, `config_decoder`,
+            `lbfgs`, `std_koopman` or `include_state` has changed since the network
+            was built, for example with `set_params`, `fit` starts from a new
+            network instead.
 
     """
 
@@ -1302,6 +1318,25 @@ class NNDMD(BaseRegressor):
             std_koopman,
             include_state=include_state,
         )
+        # a copy of the parameters that it was built from, see `_get_network`
+        self._network_params = self._regressor.hparams_initial
+
+    def _get_network(self):
+        """Returns the network that the next `fit` has to train.
+
+        `__init__` builds the network, but the parameters it was built from can change
+        later, with `set_params` or directly. If none of them has changed, this is
+        the current network, and otherwise a new one with new weights.
+        """
+        # The network holds the same copy. It is used for regressors pickled by
+        # pykoopman 1.2.4 or earlier, which have no `_network_params`, and not in
+        # general, because `_regressor` can have been replaced, for example by a
+        # network from a checkpoint. Such a network is trained as it is.
+        built_from = getattr(self, "_network_params", self._regressor.hparams_initial)
+        params = {name: getattr(self, name) for name in built_from}
+        if _same_value(params, built_from):
+            return self._regressor
+        return DLKoopmanRegressor(**params)
 
     def fit(self, x, y=None, dt=None):
         """fit the NNDMD model with data x,y
@@ -1325,8 +1360,14 @@ class NNDMD(BaseRegressor):
             None. The fitted model is stored in the class attribute `_regressor`.
 
         Raises:
-            ValueError: If a validation trajectory cannot be evaluated.
+            ValueError: If a validation trajectory cannot be evaluated, or if
+                `include_state` was set to True after the construction although the
+                encoder has no output left for a learned observable.
         """
+        # parameters that do not fit together raise an error here, before anything
+        # of the last fit has changed
+        network = self._get_network()
+
         # build trainer. Validation data come as a second list of trajectories
         # (case 4 below). Without them the validation loop is switched off, unless
         # `trainer_kwargs` sets `limit_val_batches` itself.
@@ -1403,7 +1444,13 @@ class NNDMD(BaseRegressor):
             raise ValueError("check `x` and `y` for `self.fit`")
 
         # trainer starts to train
-        self.trainer.fit(self._regressor, self.dm)
+        self.trainer.fit(network, self.dm)
+
+        # A new network replaces the last one only after its training, so that the
+        # last one is kept if the training fails.
+        if network is not self._regressor:
+            self._regressor = network
+            self._network_params = network.hparams_initial
 
         # A Dissipative operator uses -abs(diagonal) in K, so training can leave
         # the stored parameter positive. Storing -abs(diagonal) leaves K unchanged
