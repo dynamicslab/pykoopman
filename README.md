@@ -160,7 +160,7 @@ please refer to the [uv PyTorch integration guide](https://docs.astral.sh/uv/gui
 for instructions on installing PyTorch with CUDA support.
 
 ## Documentation
-The documentation for PyKoopman is hosted on [Read the Docs](https://pykoopman.readthedocs.io/en/latest/).
+The documentation for PyKoopman is hosted on [Read the Docs](https://pykoopman.readthedocs.io/en/master/).
 
 ## Community guidelines
 
