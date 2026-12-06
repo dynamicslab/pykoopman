@@ -1,0 +1,43 @@
+Third-party notices
+===================
+
+PyKoopman is distributed under the MIT License in the file LICENSE. Parts of
+it are derived from the software listed below, whose copyright notice and
+license are reproduced here.
+
+
+Spectral Computations
+---------------------
+
+Source: https://github.com/MColbrook/spectralcomputations
+(commit 8e7d5e469168b79eaae07c67f7a9ae7a8cb81470)
+
+The functions pykoopman.spectral.pseudospectrum and
+pykoopman.spectral.pseudospectrum_from_matrices and the regressor
+pykoopman.regression.MPEDMD are Python ports of the MATLAB routines
+Koopman_algorithms/KoopPseudoSpecQR.m, Koopman_algorithms/KoopPseudoSpec.m and
+Koopman_algorithms/mpEDMDqr.m. The test script
+test/golden/colbrook/run_reference.m contains three lines of
+chapter_11/damped_Duffing_oscillator_example.m.
+
+MIT License
+
+Copyright (c) 2026 Matthew Colbrook
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

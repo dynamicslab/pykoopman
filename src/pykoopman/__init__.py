@@ -20,4 +20,5 @@ __all__ = [
     "observables",
     "regression",
     "analytics",
+    "spectral",
 ]

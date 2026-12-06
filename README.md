@@ -60,6 +60,7 @@ We design `PyKoopman` such that it is compatible to `scikit-learn` objects and m
   - Dynamic mode decomposition with control: `DMDc`
   - Extended dynamic mode decomposition: `EDMD`
   - Extended dynamic mode decomposition with control: `EDMDc`
+  - Measure-preserving extended dynamic mode decomposition: `MPEDMD`
   - Kernel dynamic mode decomposition: `KDMD`
   - Hankel Alternative View of Koopman Analysis: `HAVOK`
   - Neural Network DMD: `NNDMD`
@@ -67,6 +68,11 @@ We design `PyKoopman` such that it is compatible to `scikit-learn` objects and m
 - Sparse construction of Koopman invariant subspace
 
   - Multi-task learning based on linearity consistency
+
+- Verification of computed Koopman spectra
+
+  - Residual dynamic mode decomposition, with residuals of eigenpairs and
+    pseudospectra: `resdmd`, `eigenpair_residuals`, `pseudospectrum`
 
 
 ### Examples

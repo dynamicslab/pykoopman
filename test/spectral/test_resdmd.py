@@ -1,13 +1,37 @@
 """Tests for the ResDMD functions that work on lifted snapshot matrices."""
 from __future__ import annotations
 
+import pathlib
+
 import numpy as np
+import pykoopman as pk
 import pytest
 import scipy.linalg
 from pykoopman.spectral import eigenpair_residuals
 from pykoopman.spectral import galerkin_matrices
 from pykoopman.spectral import pseudospectrum
 from pykoopman.spectral import pseudospectrum_from_matrices
+
+REPOSITORY = pathlib.Path(__file__).parents[2]
+
+
+def test_spectral_is_listed_as_a_public_subpackage():
+    assert "spectral" in pk.__all__
+    assert "MPEDMD" in pk.regression.__all__
+
+
+def test_third_party_notice_covers_the_ported_routines():
+    notice = (REPOSITORY / "LICENSE-THIRD-PARTY").read_text(encoding="utf-8")
+
+    for expected in (
+        "MIT License",
+        "Copyright (c) 2026 Matthew Colbrook",
+        "MColbrook/spectralcomputations",
+        "KoopPseudoSpecQR.m",
+        "KoopPseudoSpec.m",
+        "mpEDMDqr.m",
+    ):
+        assert expected in notice
 
 
 def random_complex_data(m=60, n=5, seed=0):
