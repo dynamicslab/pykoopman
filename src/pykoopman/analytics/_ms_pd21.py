@@ -161,7 +161,7 @@ class ModesSelectionPAD21(BaseAnalyzer):
                 [
                     self.small_to_large_error_eigen_index[i],
                     tmp[i],
-                    Q_i_mean[i],
+                    Q_i_mean[self.small_to_large_error_eigen_index[i]],
                     R_i_mean[i],
                 ]
             )
@@ -234,6 +234,9 @@ class ModesSelectionPAD21(BaseAnalyzer):
             L (int): The number of eigenmodes considered for sparse linear regression.
             ALPHA_RANGE (numpy.ndarray, optional): An array of alpha values on which to
                 perform sparse linear regression. Defaults to np.logspace(-3, 1, 100).
+                The alphas are used from the largest to the smallest, whatever their
+                order here. The rows of the printed table, `sweep_index_list` and
+                `i_alpha` in `prune_model` follow that order.
             MAX_ITER (int, optional): Maximum iterations allowed in the coordinate
                 descent algorithm. Defaults to 1e5.
             save_figure (bool, optional): True if the figures should be saved. Defaults
@@ -337,7 +340,8 @@ class ModesSelectionPAD21(BaseAnalyzer):
             num_non_zero_all_alpha.append(np.sum(non_zero_index_per_alpha_all_targets))
         num_non_zero_all_alpha = np.array(num_non_zero_all_alpha)
 
-        # print a table for non-zero alpha
+        # print a table for non-zero alpha. enet_path solves from the largest alpha
+        # to the smallest, so row i belongs to alphas_enet[i], not to ALPHA_RANGE[i]
         sparse_error_table = PrettyTable()
         sparse_error_table.field_names = [
             "Index",
@@ -349,7 +353,7 @@ class ModesSelectionPAD21(BaseAnalyzer):
             sparse_error_table.add_row(
                 [
                     i,
-                    ALPHA_RANGE[i],
+                    alphas_enet[i],
                     num_non_zero_all_alpha[i],
                     residual_array[i],
                 ]
