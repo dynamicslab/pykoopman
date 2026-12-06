@@ -79,12 +79,17 @@ The reference has no routine and no example for eigenpair residuals with
 non-uniform weights, so that case is not compared with MATLAB. It is covered
 by the unit tests in `test/spectral`.
 
-The `svd_rank` option of `MPEDMD` is not compared with MATLAB either, because
-`mpEDMDqr` applies no truncation. With `svd_rank` the regressor projects the
-dictionary onto leading singular directions of the weighted data and then runs
-the routine that is compared here. The unit tests in
-`test/regression/test_mpedmd.py` check the option against known answers and
-against `MPEDMD` without `svd_rank` on the projected dictionary.
+The `svd_rank` option of `MPEDMD` has no counterpart in `mpEDMDqr`, which
+applies no truncation. With `svd_rank` the regressor projects the dictionary
+onto leading singular directions of the weighted data and then runs the
+routine that is compared here. The dictionaries of the three cases have full
+rank, so keeping all directions (`svd_rank=-1` or `1.0`) only changes the
+basis in which the algorithm works. The tests compare that code path with
+`mpEDMDqr` through the operator on the full dictionary, the eigenvalues and
+the eigenvectors. A truncation to fewer directions is not compared with
+MATLAB. The unit tests in `test/regression/test_mpedmd.py` check it against
+known answers and against `MPEDMD` without `svd_rank` on the projected
+dictionary.
 
 The port differs from the reference on purpose in these places:
 
@@ -123,6 +128,7 @@ over the three cases:
 | mpEDMD matrix against `mpEDMD` | 9.5e-14, relative | 1e-9 |
 | mpEDMD eigenvalues | 9e-15 and 5e-14 for the two routines | 1e-10 and 1e-9 |
 | mpEDMD eigenvectors | 2e-15 and 9e-15 for the two routines, in 1 - overlap | 1e-9 and 1e-8 |
+| mpEDMD with all directions kept (`svd_rank=-1`) against `mpEDMDqr` | 1.1e-13 for the matrix, 5.2e-14 for the eigenvalues, 3.9e-15 in 1 - overlap | 1e-10, 1e-10 and 1e-9 |
 | EDMD eigenpair residuals, MATLAB's eigenvectors | 6e-16, relative | 1e-9 |
 | eigenvalues and residuals from a fitted `Koopman` model | 4e-15 and 4e-14, relative | 1e-10 and 1e-9 |
 

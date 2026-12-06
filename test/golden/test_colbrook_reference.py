@@ -180,6 +180,24 @@ def test_mpedmd_matches_mpedmdqr(ref):
     np.testing.assert_allclose(overlap, 1.0, atol=1e-9)
 
 
+@pytest.mark.parametrize("svd_rank", [-1, 1.0])
+def test_mpedmd_with_all_directions_matches_mpedmdqr(ref, svd_rank):
+    # The dictionaries of the reference cases have full rank. Keeping all
+    # directions then only changes the basis in which the algorithm works, so
+    # the operator on the dictionary must be the one of the reference.
+    regressor = MPEDMD(svd_rank=svd_rank)
+    regressor.fit(ref["PX"], ref["PY"], sample_weight=weights(ref))
+
+    ur = regressor.ur
+    k = ur.conj() @ regressor.state_matrix_.T @ ur.T
+    assert relative_error(k, ref["mpK"]) < 1e-10
+    order = matched(regressor.eigenvalues_, ref["mpLAM"])
+    np.testing.assert_allclose(regressor.eigenvalues_[order], ref["mpLAM"], atol=1e-10)
+    coefficients = regressor._compute_psi(np.eye(k.shape[0])).T[:, order]
+    overlap = np.abs(np.sum(coefficients.conj() * (ref["G"] @ ref["mpV"]), axis=0))
+    np.testing.assert_allclose(overlap, 1.0, atol=1e-9)
+
+
 def test_mpedmd_matches_gram_form(ref):
     regressor = MPEDMD().fit(ref["PX"], ref["PY"], sample_weight=weights(ref))
 
