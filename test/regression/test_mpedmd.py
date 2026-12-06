@@ -106,15 +106,17 @@ def scaled_complex_pairs(m=50, seed=3):
     return psi_x, psi_y, rng.uniform(0.5, 1.5, m)
 
 
-def lifted_circle():
+def lifted_circle(scale=1.0):
     """Monomials up to degree three along full periods of a plane rotation.
 
     On a circle the ten monomials span the trigonometric polynomials of degree
     three, a space of dimension seven, on which the rotation by theta has the
     eigenvalues exp(i k theta), k = -3, ..., 3. Returns the lifted trajectory,
-    the observables, the rotation matrix and these eigenvalues.
+    the observables, the rotation matrix and these eigenvalues. ``scale``
+    multiplies the state, so that the monomials differ in size.
     """
     traj, a, theta = rotation_trajectory()
+    traj = scale * traj
     observables = pk.observables.Polynomial(degree=3).fit(traj)
     spectrum = np.exp(1j * theta * np.arange(-3, 4))
     return observables.transform(traj), observables, a, spectrum
@@ -450,6 +452,8 @@ def test_svd_rank_resolves_a_rank_deficient_dictionary():
 
     assert regressor.state_matrix_.shape == (7, 7)
     assert regressor.ur.shape == (10, 7)
+    assert regressor.n_input_features_ == 10
+    assert regressor.n_samples_ == 32
     want = np.linalg.pinv(mix) @ (spectrum[:, None] * mix)
     np.testing.assert_allclose(lifted_operator(regressor), want, atol=1e-10)
     assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-10
@@ -603,7 +607,7 @@ def test_polynomials_on_a_circle_reproduce_the_rotation(svd_rank):
     new = radius * np.column_stack([np.cos(angles), np.sin(angles)])
 
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("error", UserWarning)
         regressor = MPEDMD(svd_rank=svd_rank).fit(lifted)
 
     assert regressor.state_matrix_.shape == (7, 7)
@@ -623,10 +627,94 @@ def test_small_singular_value_above_rounding_is_kept():
     amplitudes = np.array([1.0, 2.0, 1e-6, 0.5, 4.0, 1.5, 3.0])
     psi_x, psi_y, _, spectrum = fourier_pairs_with_known_singular_values(amplitudes)
 
-    regressor = MPEDMD(svd_rank=-1).fit(psi_x, psi_y)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        regressor = MPEDMD(svd_rank=-1).fit(psi_x, psi_y)
 
     assert regressor.state_matrix_.shape == (7, 7)
     assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-8
+
+
+def test_weakly_resolved_direction_is_kept_with_a_warning_about_accuracy():
+    # A mode at 1e-11 of the largest is above the rounding level of the data,
+    # so it is kept, but only a few of its digits are resolved.
+    amplitudes = np.array([1.0, 2.0, 4e-11, 0.5, 4.0, 1.5, 3.0])
+    psi_x, psi_y, _, spectrum = fourier_pairs_with_known_singular_values(amplitudes)
+
+    with pytest.warns(UserWarning, match="span a factor"):
+        regressor = MPEDMD(svd_rank=-1).fit(psi_x, psi_y)
+
+    assert regressor.state_matrix_.shape == (7, 7)
+    assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-3
+
+
+def test_small_functions_next_to_large_ones_give_a_warning_about_accuracy():
+    # With a state of size 1e4 the monomials range from 1 to 1e12. All seven
+    # directions are found, but the rounding errors of the cubic terms are a
+    # visible share of the constant and linear terms.
+    lifted, _, _, spectrum = lifted_circle(scale=1e4)
+
+    with pytest.warns(UserWarning, match="differ in size"):
+        regressor = MPEDMD(svd_rank=-1).fit(lifted)
+
+    assert regressor.state_matrix_.shape == (7, 7)
+    assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-6
+
+
+def test_moderate_differences_in_size_give_no_warning():
+    lifted, _, _, spectrum = lifted_circle(scale=1e2)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        regressor = MPEDMD(svd_rank=-1).fit(lifted)
+
+    assert regressor.state_matrix_.shape == (7, 7)
+    assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-10
+
+
+def test_function_lost_to_its_small_size_is_reported():
+    # The third function is independent of the others but 1e-18 times their
+    # size, which is below the rounding level of the weighted data.
+    psi_x, psi_y, _ = dissipative_pairs()
+    scale = np.array([1.0, 1.0, 1e-18, 1.0, 1.0])
+
+    with pytest.warns(UserWarning, match="linearly independent") as caught:
+        regressor = MPEDMD(svd_rank=-1).fit(psi_x * scale, psi_y * scale)
+
+    assert regressor.state_matrix_.shape == (4, 4)
+    # one cause, one warning
+    assert len(caught) == 1
+
+
+def test_optimal_threshold_keeps_no_direction_at_rounding_level():
+    # One Fourier mode in ten functions. Nine singular values are rounding
+    # noise, and the threshold of pydmd is a multiple of their median.
+    f_x, f_y, spectrum = fourier_pairs()
+    rng = np.random.default_rng(13)
+    mix = rng.standard_normal((1, 10)) + 1j * rng.standard_normal((1, 10))
+    psi_x, psi_y = f_x[:, 4:5] @ mix, f_y[:, 4:5] @ mix
+
+    regressor = MPEDMD(svd_rank=0).fit(psi_x, psi_y)
+
+    assert regressor.state_matrix_.shape == (1, 1)
+    np.testing.assert_allclose(regressor.eigenvalues_, spectrum[4:5], atol=1e-10)
+
+
+@pytest.mark.parametrize(
+    "svd_rank, same_as",
+    [(-1.0, -1), (np.float64(1.0), -1), (0.0, 0)],
+    ids=["minus-one-as-a-float", "numpy-one-point-zero", "zero-as-a-float"],
+)
+def test_equal_number_of_another_type_means_the_same(svd_rank, same_as):
+    psi_x, psi_y, _ = scaled_complex_pairs()
+    reference = MPEDMD(svd_rank=same_as).fit(psi_x, psi_y)
+
+    regressor = MPEDMD(svd_rank=svd_rank).fit(psi_x, psi_y)
+
+    assert regressor.state_matrix_.shape == reference.state_matrix_.shape
+    np.testing.assert_allclose(
+        lifted_operator(regressor), lifted_operator(reference), atol=1e-12
+    )
 
 
 def test_rank_error_of_the_default_points_to_svd_rank():
@@ -710,6 +798,33 @@ def test_bad_svd_rank_is_rejected_by_fit(svd_rank):
 def test_dictionary_that_vanishes_on_the_data_is_rejected_with_svd_rank():
     with pytest.raises(ValueError, match="vanishes"):
         MPEDMD(svd_rank=-1).fit(np.zeros((6, 3)), np.ones((6, 3)))
+
+
+def test_rank_warning_is_shown_by_a_koopman_model():
+    traj, _, _ = rotation_trajectory()
+    model = pk.Koopman(
+        observables=pk.observables.Polynomial(degree=3), regressor=MPEDMD(svd_rank=10)
+    )
+
+    with pytest.warns(UserWarning, match="numerical rank 7"):
+        model.fit(traj)
+
+    assert model.A.shape == (7, 7)
+
+
+@pytest.mark.parametrize("svd_rank", [None, -1])
+def test_failed_fit_leaves_the_fitted_state_untouched(svd_rank):
+    psi_x, psi_y, _ = dissipative_pairs()
+    regressor = MPEDMD(svd_rank=svd_rank).fit(psi_x, psi_y)
+    state_matrix = regressor.state_matrix_.copy()
+
+    with pytest.raises(ValueError):
+        regressor.fit(np.zeros((6, 3)), np.ones((6, 3)))
+
+    assert regressor.n_input_features_ == 5
+    assert regressor.n_samples_ == 80
+    np.testing.assert_array_equal(regressor.state_matrix_, state_matrix)
+    assert regressor.predict(psi_x).shape == psi_x.shape
 
 
 @pytest.mark.parametrize("scale", [1e-20, 1e10])

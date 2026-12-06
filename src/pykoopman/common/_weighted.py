@@ -105,16 +105,35 @@ def weighted_qr(psi_x, sqrt_w):
     q, r = scipy.linalg.qr(sqrt_w * psi_x, mode="economic")
     # The rank is judged on columns of unit norm, because the algorithms that
     # use this factorization do not depend on how the functions are scaled.
-    norms = np.linalg.norm(r, axis=0)
-    nonzero = norms > 0
-    rank = 0
-    if nonzero.any():
-        singular_values = scipy.linalg.svdvals(r[:, nonzero] / norms[nonzero])
-        tolerance = singular_values[0] * max(n_pairs, n_functions) * np.finfo(float).eps
-        rank = int(np.count_nonzero(singular_values > tolerance))
+    rank = unit_column_rank(r, max(n_pairs, n_functions))
     if rank < n_functions:
         raise ValueError(
             f"The dictionary has rank {rank} on the data but {n_functions} "
             "functions. Remove linearly dependent functions or add data."
         )
     return q, r
+
+
+def unit_column_rank(matrix, size=None):
+    """Numerical rank of a matrix after its columns are scaled to unit norm.
+
+    Args:
+        matrix (numpy.ndarray): A 2-D array.
+        size (int, optional): Factor of the machine precision in the relative
+            threshold for a vanishing singular value. Defaults to the larger
+            dimension of ``matrix``. For the triangular factor of a larger
+            matrix, pass the larger dimension of that matrix.
+
+    Returns:
+        int: Number of singular values of the scaled matrix above the
+        threshold. Columns of zero norm do not count.
+    """
+    if size is None:
+        size = max(matrix.shape)
+    norms = np.linalg.norm(matrix, axis=0)
+    nonzero = norms > 0
+    if not nonzero.any():
+        return 0
+    singular_values = scipy.linalg.svdvals(matrix[:, nonzero] / norms[nonzero])
+    tolerance = singular_values[0] * size * np.finfo(float).eps
+    return int(np.count_nonzero(singular_values > tolerance))

@@ -10,8 +10,13 @@ from pydmd.utils import compute_svd
 from sklearn.utils.validation import check_is_fitted
 
 from ..common._weighted import check_snapshot_pair
+from ..common._weighted import unit_column_rank
 from ..common._weighted import weighted_qr
 from ._base import BaseRegressor
+
+# With svd_rank, fit warns if rounding errors exceed this share of a retained
+# direction or of a dictionary function.
+_REPORTED_ROUNDING_SHARE = 1e-6
 
 
 class MPEDMD(BaseRegressor):
@@ -57,15 +62,31 @@ class MPEDMD(BaseRegressor):
     ``x @ conj(ur) @ state_matrix_.T @ ur.T``, all as for :class:`EDMD`. The
     data may then also contain fewer snapshot pairs than dictionary functions,
     as in a proper orthogonal decomposition of a high-dimensional state. The
-    script ``mpEDMD_turbulent_flow.m`` in the code that accompanies the
-    reference below prepares its dictionary in this way. Unlike the algorithm
-    without ``svd_rank``, the projection depends on how the dictionary
-    functions are scaled.
+    script ``mpEDMD_turbulent_flow.m`` of
+    https://github.com/MColbrook/Measure-preserving-Extended-Dynamic-Mode-Decomposition
+    prepares its dictionary in this way.
 
-    The eigenvalues in ``eigenvalues_`` come from the unitary factor and are
-    accurate to about the condition number of the dictionary on the data times
-    the machine precision. Eigenvalues that are recomputed from
-    ``state_matrix_`` lose accuracy with the square of that condition number.
+    Unlike the algorithm without ``svd_rank``, the projection depends on how
+    the dictionary functions are scaled, because the singular value
+    decomposition weighs every function by its size on the data. Rounding
+    errors are about the machine precision times the largest singular value.
+    They are a correspondingly larger share of a direction with a small
+    singular value and of a dictionary function that is small on the data. A
+    function that is smaller than the largest ones by a factor of about
+    ``1 / (max(M, N) * eps)`` is lost, even if it is independent of the
+    others. ``fit`` warns when functions are lost in this way and when the
+    share of the rounding errors exceeds 1e-6. Scaling the state, or the
+    dictionary functions, to a similar size avoids both. If singular values at
+    the truncation boundary are equal or nearly equal, the retained
+    directions, and with them the predictions, depend on rounding.
+
+    The eigenvalues in ``eigenvalues_`` come from the unitary factor. Without
+    ``svd_rank`` they are accurate to about the machine precision times the
+    condition number of the dictionary on the data, taken after the functions
+    are scaled to unit norm. With ``svd_rank`` the ratio of the largest to the
+    smallest retained singular value takes the place of the condition number.
+    Eigenvalues that are recomputed from ``state_matrix_`` lose accuracy with
+    the square of that number.
 
     This is a port of ``mpEDMDqr.m`` from
     https://github.com/MColbrook/spectralcomputations (commit 8e7d5e469168, MIT
@@ -110,9 +131,13 @@ class MPEDMD(BaseRegressor):
                 of their sum, ``0`` applies the optimal hard threshold of
                 Gavish and Donoho, and ``-1`` or ``1.0`` keep all directions.
                 The integer ``1`` keeps one direction, while the float ``1.0``
-                keeps all. Directions whose singular value is zero up to
-                rounding are never kept, so that ``-1`` keeps exactly the
-                directions that the data resolve. Defaults to None.
+                keeps all. A numpy integer is a number of directions here,
+                while :class:`EDMD` reads it as "all directions". The hard
+                threshold is meant for noisy data and can remove directions
+                of data without noise. Directions whose singular value is
+                zero up to rounding, relative to the largest one, are never
+                kept, so that ``-1`` keeps the directions that the weighted
+                data resolve numerically. Defaults to None.
         """
         self.svd_rank = svd_rank
 
@@ -144,8 +169,12 @@ class MPEDMD(BaseRegressor):
                 there are dictionary functions.
 
         Warns:
-            UserWarning: If ``svd_rank`` is an integer above the numerical rank
-                of the dictionary on the data. The numerical rank is then used.
+            UserWarning: With ``svd_rank``, in three situations. It is an
+                integer above the numerical rank of the dictionary on the
+                data, and the numerical rank is used. Independent dictionary
+                functions are lost because they are much smaller than others.
+                Rounding errors exceed a share of 1e-6 of a retained direction
+                or of a dictionary function.
         """
         svd_rank = _check_svd_rank(self.svd_rank)
         x = np.asarray(x)
@@ -159,7 +188,6 @@ class MPEDMD(BaseRegressor):
         else:
             psi_x, psi_y = x, y
         psi_x, psi_y, sqrt_w = check_snapshot_pair(psi_x, psi_y, sample_weight)
-        self.n_samples_, self.n_input_features_ = x.shape
 
         if svd_rank is None:
             ur = None
@@ -186,22 +214,28 @@ class MPEDMD(BaseRegressor):
         schur_form, schur_vectors = scipy.linalg.schur(polar_factor, output="complex")
 
         # K = R^{-1} V U^H R acts on rows; its transpose acts on columns
-        self._state_matrix_ = scipy.linalg.solve_triangular(r, polar_factor @ r).T
-        self._coef_ = self._state_matrix_
-        self._eigenvalues_ = np.diag(schur_form).copy()
-        self._eigenvectors_ = r.T @ schur_vectors.conj()
+        state_matrix = scipy.linalg.solve_triangular(r, polar_factor @ r).T
+        eigenvectors = r.T @ schur_vectors.conj()
         # Row j holds the coefficients of eigenfunction j in the dictionary
         # that entered the factorization. This is the inverse of the
         # eigenvector matrix, computed without inverting it.
         coefficients = scipy.linalg.solve_triangular(r, schur_vectors).T
+
+        # The fitted state is stored only now, so that a fit that fails leaves
+        # the state of an earlier fit as it was.
+        self.n_samples_, self.n_input_features_ = x.shape
+        self._state_matrix_ = state_matrix
+        self._coef_ = state_matrix
+        self._eigenvalues_ = np.diag(schur_form).copy()
+        self._eigenvectors_ = eigenvectors
         self._truncated = ur is not None
         if self._truncated:
             self._ur = ur
-            self._unnormalized_modes = ur @ self._eigenvectors_
+            self._unnormalized_modes = ur @ eigenvectors
             self._tmp_compute_psi = coefficients @ ur.conj().T
         else:
             self._ur = np.eye(self.n_input_features_)
-            self._unnormalized_modes = self._eigenvectors_
+            self._unnormalized_modes = eigenvectors
             self._tmp_compute_psi = coefficients
 
         return self
@@ -402,11 +436,13 @@ def _leading_directions(psi_x, sqrt_w, svd_rank):
     Raises:
         ValueError: If the dictionary vanishes on the data.
     """
-    ur, singular_values, _ = compute_svd((sqrt_w * psi_x).T, svd_rank)
+    weighted = sqrt_w * psi_x
+    ur, singular_values, _ = compute_svd(weighted.T, svd_rank)
     # A singular value at rounding level would be divided by, and the unitary
     # factor would then hide that the result is noise. The threshold is the
     # one that numpy.linalg.matrix_rank applies.
-    tolerance = singular_values[0] * max(psi_x.shape) * np.finfo(float).eps
+    relative_tolerance = max(psi_x.shape) * np.finfo(float).eps
+    tolerance = singular_values[0] * relative_tolerance
     rank = int(np.count_nonzero(singular_values > tolerance))
     if rank == 0:
         raise ValueError(
@@ -419,4 +455,70 @@ def _leading_directions(psi_x, sqrt_w, svd_rank):
             UserWarning,
             stacklevel=3,
         )
+    message = _size_message(
+        weighted,
+        singular_values[:rank],
+        len(singular_values) - rank,
+        relative_tolerance,
+    )
+    if message is not None:
+        warnings.warn(message, UserWarning, stacklevel=3)
     return ur[:, :rank]
+
+
+def _size_message(weighted, singular_values, removed, relative_tolerance):
+    """Text of a warning if sizes in the data harm the result, else None.
+
+    The projection is that of the raw weighted data. Rounding errors are about
+    the machine precision times the largest singular value, so they are a
+    larger share of a direction with a small singular value and of a
+    dictionary function that is small on the data.
+
+    Args:
+        weighted (numpy.ndarray): The weighted dictionary matrix.
+        singular_values (numpy.ndarray): Singular values of the directions
+            that are kept, the largest first.
+        removed (int): Number of directions that the rank threshold removed.
+        relative_tolerance (float): That threshold, relative to the largest
+            singular value.
+
+    Returns:
+        str or None: The text, or None if there is nothing to report.
+    """
+    rank = len(singular_values)
+    if removed:
+        # Removed directions belong to dependent functions, or to independent
+        # functions that are much smaller than others. The rank of the columns
+        # of unit norm, which the algorithm without svd_rank uses, tells the
+        # two apart.
+        independent = unit_column_rank(weighted)
+        if independent > rank:
+            return (
+                f"Only {rank} directions are kept, although {independent} "
+                "dictionary functions are linearly independent on the data once "
+                "they are scaled to unit norm. Functions that are smaller than "
+                f"the largest ones by a factor of about {1 / relative_tolerance:.0e} "
+                "or more are lost. Scale the state or the dictionary functions "
+                "to a similar size to keep them."
+            )
+    eps = np.finfo(float).eps
+    norms = np.linalg.norm(weighted, axis=0)
+    spread = singular_values[0] / singular_values[-1]
+    size_ratio = singular_values[0] / norms[norms > 0].min()
+    if eps * max(spread, size_ratio) <= _REPORTED_ROUNDING_SHARE:
+        return None
+    if spread >= size_ratio:
+        return (
+            f"The singular values of the {rank} directions that are kept span a "
+            f"factor of {spread:.1e}. Rounding errors, which are about {eps:.0e} "
+            f"of the largest, are about {eps * spread:.0e} of the weakest. Keep "
+            "fewer directions, or scale the dictionary functions to a similar "
+            "size."
+        )
+    return (
+        "The dictionary functions differ in size on the data: the largest "
+        f"singular value is {size_ratio:.1e} times the norm of the smallest "
+        f"function. Rounding errors, which are about {eps:.0e} of the largest, "
+        f"are about {eps * size_ratio:.0e} of the smallest. Scale the state or the "
+        "dictionary functions to a similar size."
+    )
