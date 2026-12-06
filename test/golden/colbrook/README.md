@@ -79,6 +79,13 @@ The reference has no routine and no example for eigenpair residuals with
 non-uniform weights, so that case is not compared with MATLAB. It is covered
 by the unit tests in `test/spectral`.
 
+The `svd_rank` option of `MPEDMD` is not compared with MATLAB either, because
+`mpEDMDqr` applies no truncation. With `svd_rank` the regressor projects the
+dictionary onto leading singular directions of the weighted data and then runs
+the routine that is compared here. The unit tests in
+`test/regression/test_mpedmd.py` check the option against known answers and
+against `MPEDMD` without `svd_rank` on the projected dictionary.
+
 The port differs from the reference on purpose in these places:
 
 - It uses a dense Hermitian eigensolver, on the symmetrized matrix, where the
@@ -86,8 +93,9 @@ The port differs from the reference on purpose in these places:
   differ by at most 1.4e-14 in the squared residual.
 - It returns zero where rounding makes the smallest eigenvalue negative, for
   which MATLAB returns an imaginary number.
-- `pseudospectrum` and `MPEDMD` reject a dictionary that is rank deficient on
-  the data, and fewer snapshot pairs than functions, with an error.
+- `pseudospectrum`, and `MPEDMD` unless `svd_rank` is set, reject a dictionary
+  that is rank deficient on the data, and fewer snapshot pairs than functions,
+  with an error.
 - `pseudospectrum_from_matrices` rescales `G` to a unit diagonal before it
   regularizes, so that the result does not depend on the scaling of the
   dictionary, and it rejects a numerically singular `G` with an error. The
