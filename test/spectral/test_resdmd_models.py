@@ -219,6 +219,52 @@ def test_mpedmd_model_with_a_dictionary_that_is_not_invariant():
     assert result.residuals.max() > 1e-3
 
 
+def test_truncated_mpedmd_is_supported():
+    traj = henon_trajectory()
+    model = pk.Koopman(
+        observables=pk.observables.Polynomial(degree=2), regressor=MPEDMD(svd_rank=4)
+    )
+    model.fit(traj)
+
+    result = resdmd(model, traj)
+
+    lifted = model.observables.transform(traj)
+    assert result.eigenvalues.shape == (4,)
+    assert result.residuals.shape == (4,)
+    assert result.coefficients.shape == (6, 4)
+    np.testing.assert_allclose(
+        lifted @ result.coefficients, model.psi(traj.T).T, atol=1e-10
+    )
+    want = eigenpair_residuals(
+        lifted[:-1], lifted[1:], result.eigenvalues, result.coefficients
+    )
+    np.testing.assert_allclose(result.residuals, want, rtol=1e-12)
+    assert np.all(np.isfinite(result.residuals))
+
+
+def test_mpedmd_on_a_periodic_orbit_is_exact_with_svd_rank():
+    # On a circle the ten monomials up to degree three are linearly dependent.
+    # They span seven trigonometric polynomials, which the rotation maps into
+    # themselves.
+    traj = rotation_trajectory()
+
+    def model_with(regressor):
+        return pk.Koopman(
+            observables=pk.observables.Polynomial(degree=3), regressor=regressor
+        )
+
+    with pytest.raises(ValueError, match="svd_rank"):
+        model_with(MPEDMD()).fit(traj)
+    model = model_with(MPEDMD(svd_rank=-1))
+    model.fit(traj)
+
+    result = resdmd(model, traj)
+
+    assert result.eigenvalues.shape == (7,)
+    np.testing.assert_allclose(np.abs(result.eigenvalues), 1.0, atol=1e-12)
+    assert np.all(result.residuals < 1e-10)
+
+
 def test_default_dmd_model_is_rejected():
     traj = rotation_trajectory()
     model = pk.Koopman()
