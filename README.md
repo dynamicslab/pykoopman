@@ -109,55 +109,86 @@ We design `PyKoopman` such that it is compatible to `scikit-learn` objects and m
 
 ## Installation
 
-### Language
-- Python >= 3.11
+PyKoopman works with **Python 3.11** on Windows, macOS and Linux. Newer Python versions do not work, because PyKoopman needs scikit-learn 1.1.3 and PyTorch 2.1, which are not available for them. `python --version` shows which version you have.
 
+### 1. Create an environment with Python 3.11
 
-### Installing with pip
+With conda:
 
-If you are using Linux or macOS you can install PyKoopman with pip:
+```bash
+conda create -n pykoopman python=3.11
+conda activate pykoopman
+```
+
+Without conda, install Python 3.11 first, on Windows and macOS for example [3.11.9 from python.org](https://www.python.org/downloads/release/python-3119/). Then create and activate a virtual environment.
+
+On macOS and Linux:
+
+```bash
+python3.11 -m venv pykoopman-env
+source pykoopman-env/bin/activate
+```
+
+On Windows:
+
+```bash
+py -3.11 -m venv pykoopman-env
+pykoopman-env\Scripts\activate
+```
+
+To use PyKoopman again later, activate the environment first (the second command above).
+
+### 2a. To use PyKoopman in your own code: install the release from PyPI
 
 ```bash
 pip install pykoopman
+python -c "import pykoopman; print(pykoopman.__version__)"
 ```
 
-The tutorial notebooks also need Jupyter, which is not installed with PyKoopman:
+The second command prints the version of PyKoopman, which should be 1.2.5 or newer. A warning about `pkg_resources` is harmless.
 
-```bash
-pip install jupyter
-```
+### 2b. To run the tutorials or change the code: install from source
 
-### Installing from source (recommended)
-We recommend using [uv](https://docs.astral.sh/uv/) for environment management.
-
-First clone this repository:
+The tutorials are notebooks in this repository. Installing PyKoopman from the same copy keeps the notebooks and the package at the same version.
 
 ```bash
 git clone https://github.com/dynamicslab/pykoopman
 cd pykoopman
+pip install -e . jupyter
+jupyter lab
 ```
 
-Create a virtual environment with Python 3.11 and install the package:
+Then open a notebook in the folder `docs`. To get later changes, run `git pull` and then `pip install -e .` again in the folder `pykoopman`. If you do not have git, download [this ZIP file](https://github.com/dynamicslab/pykoopman/archive/refs/heads/master.zip) instead of the first command, unpack it and go to the folder `pykoopman-master`.
+
+### Alternative: uv
+
+[uv](https://docs.astral.sh/uv/) downloads Python 3.11 by itself, so you do not have to install it first. After [installing uv](https://docs.astral.sh/uv/getting-started/installation/), run these commands, which are the same on all systems:
 
 ```bash
+mkdir koopman-work
+cd koopman-work
 uv venv --python 3.11
-uv pip install -e .
+uv pip install pykoopman
+uv run python -c "import pykoopman; print(pykoopman.__version__)"
 ```
 
-Alternatively, you can use the traditional `venv` approach:
+For the tutorials, run `git clone https://github.com/dynamicslab/pykoopman` in this folder and use `uv pip install -e ./pykoopman jupyter` as the fourth command. In the folder `koopman-work`, put `uv run` in front of later commands, for example `uv run jupyter lab`.
+
+### GPU support
+
+On Linux with an x86-64 processor, pip installs PyTorch with CUDA 12.1, which can use an NVIDIA GPU. On Windows and macOS it installs the CPU version. For an NVIDIA GPU on Windows, run this command before step 2a or 2b (with uv, write `uv pip` instead of `pip`):
 
 ```bash
-python -m venv .venv
-source ./.venv/bin/activate   # On Windows: .\.venv\Scripts\activate.ps1
-pip install -e .
+pip install torch==2.1.2 --index-url https://download.pytorch.org/whl/cu121
 ```
 
+### If something goes wrong
 
-### Installing with GPU support
-
-The default installation uses the CPU-only version of PyTorch. If you need GPU support,
-please refer to the [uv PyTorch integration guide](https://docs.astral.sh/uv/guides/integration/pytorch/)
-for instructions on installing PyTorch with CUDA support.
+| What you see | What to do |
+|---|---|
+| `Failed to build scikit-learn` or `No module named 'distutils'` | The environment does not use Python 3.11. Check with `python --version` and create the environment again with step 1. |
+| `running scripts is disabled on this system` when you activate the environment in PowerShell | Run `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` once, as the [Python documentation](https://docs.python.org/3/library/venv.html) explains, or use the Command Prompt. |
+| `No module named 'lightning_cloud.openapi...'` on Windows | The path of the environment is too long for Windows. Create it in a folder with a short path, for example `C:\pykoopman-env`. |
 
 ## Documentation
 The documentation for PyKoopman is hosted on [Read the Docs](https://pykoopman.readthedocs.io/en/master/).
@@ -198,7 +229,7 @@ If you find a bug in the code or want to request a new feature, please open an i
 
 Known issues:
 
-- Python 3.12 and 3.13 are not officially tested. We recommend Python 3.11.
+- PyKoopman works only with Python 3.11. See [Installation](#installation).
 
 ## Citing PyKoopman
 
