@@ -15,7 +15,7 @@ from ..common._weighted import weighted_qr
 from ._base import BaseRegressor
 
 # With svd_rank, fit warns if rounding errors exceed this share of a retained
-# direction or of a dictionary function.
+# direction.
 _REPORTED_ROUNDING_SHARE = 1e-6
 
 
@@ -74,11 +74,16 @@ class MPEDMD(BaseRegressor):
     singular value and of a dictionary function that is small on the data. A
     function that is smaller than the largest ones by a factor of about
     ``1 / (max(M, N) * eps)`` is lost, even if it is independent of the
-    others. ``fit`` warns when functions are lost in this way and when the
-    share of the rounding errors exceeds 1e-6. Scaling the state, or the
-    dictionary functions, to a similar size avoids both. If singular values at
-    the truncation boundary are equal or nearly equal, the retained
-    directions, and with them the predictions, depend on rounding.
+    others. ``fit`` warns when functions are lost in this way, and when
+    rounding errors exceed a share of 1e-6 of a retained direction. It does
+    not warn about small functions as such, because small components are
+    ordinary in a field on a grid. In a dictionary whose small functions
+    matter this needs care: for ``Polynomial(4)`` on a circle of radius 1e5
+    the monomials range from 1 to 1e20, all nine directions are found, and
+    the predicted state is still wrong by 16 percent. Scaling the state, or
+    the dictionary functions, to a similar size avoids all of this. If
+    singular values at the truncation boundary are equal or nearly equal, the
+    retained directions, and with them the predictions, depend on rounding.
 
     The eigenvalues in ``eigenvalues_`` come from the unitary factor. Without
     ``svd_rank`` they are accurate to about the machine precision times the
@@ -173,8 +178,8 @@ class MPEDMD(BaseRegressor):
                 integer above the numerical rank of the dictionary on the
                 data, and the numerical rank is used. Independent dictionary
                 functions are lost because they are much smaller than others.
-                Rounding errors exceed a share of 1e-6 of a retained direction
-                or of a dictionary function.
+                Rounding errors exceed a share of 1e-6 of a retained
+                direction.
         """
         svd_rank = _check_svd_rank(self.svd_rank)
         x = np.asarray(x)
@@ -197,7 +202,10 @@ class MPEDMD(BaseRegressor):
                 raise ValueError(
                     f"{error} Alternatively, pass svd_rank to MPEDMD, for example "
                     "svd_rank=-1, which projects the dictionary onto the "
-                    "directions that the data resolve."
+                    "directions that the data resolve. That projection depends "
+                    "on the size of the dictionary functions, unlike the "
+                    "algorithm without svd_rank. The documentation of MPEDMD "
+                    "has notes on scaling."
                 ) from None
         else:
             ur = _leading_directions(psi_x, sqrt_w, svd_rank)
@@ -455,24 +463,26 @@ def _leading_directions(psi_x, sqrt_w, svd_rank):
             UserWarning,
             stacklevel=3,
         )
-    message = _size_message(
-        weighted,
-        singular_values[:rank],
-        len(singular_values) - rank,
-        relative_tolerance,
-    )
-    if message is not None:
+    removed = len(singular_values) - rank
+    for message in _size_messages(
+        weighted, singular_values[:rank], removed, relative_tolerance
+    ):
         warnings.warn(message, UserWarning, stacklevel=3)
     return ur[:, :rank]
 
 
-def _size_message(weighted, singular_values, removed, relative_tolerance):
-    """Text of a warning if sizes in the data harm the result, else None.
+def _size_messages(weighted, singular_values, removed, relative_tolerance):
+    """Texts of the warnings about sizes that harm a projected fit.
 
-    The projection is that of the raw weighted data. Rounding errors are about
-    the machine precision times the largest singular value, so they are a
-    larger share of a direction with a small singular value and of a
-    dictionary function that is small on the data.
+    The projection is that of the raw weighted data, so a function counts by
+    its size on the data. Two consequences are reported. Independent functions
+    are lost when they are much smaller than others. Rounding errors, which
+    are about the machine precision times the largest singular value, are a
+    large share of a retained direction with a small singular value.
+
+    The size of the functions themselves is not reported. Small components
+    next to large ones are ordinary for a field on a grid, where they do no
+    harm, so that such a warning would mostly be noise.
 
     Args:
         weighted (numpy.ndarray): The weighted dictionary matrix.
@@ -483,8 +493,9 @@ def _size_message(weighted, singular_values, removed, relative_tolerance):
             singular value.
 
     Returns:
-        str or None: The text, or None if there is nothing to report.
+        list of str: The texts, of which there may be none.
     """
+    messages = []
     rank = len(singular_values)
     if removed:
         # Removed directions belong to dependent functions, or to independent
@@ -493,32 +504,22 @@ def _size_message(weighted, singular_values, removed, relative_tolerance):
         # two apart.
         independent = unit_column_rank(weighted)
         if independent > rank:
-            return (
+            messages.append(
                 f"Only {rank} directions are kept, although {independent} "
                 "dictionary functions are linearly independent on the data once "
                 "they are scaled to unit norm. Functions that are smaller than "
                 f"the largest ones by a factor of about {1 / relative_tolerance:.0e} "
-                "or more are lost. Scale the state or the dictionary functions "
-                "to a similar size to keep them."
+                "or more are lost. If they matter, scale the state or the "
+                "dictionary functions to a similar size."
             )
     eps = np.finfo(float).eps
-    norms = np.linalg.norm(weighted, axis=0)
     spread = singular_values[0] / singular_values[-1]
-    size_ratio = singular_values[0] / norms[norms > 0].min()
-    if eps * max(spread, size_ratio) <= _REPORTED_ROUNDING_SHARE:
-        return None
-    if spread >= size_ratio:
-        return (
+    if eps * spread > _REPORTED_ROUNDING_SHARE:
+        messages.append(
             f"The singular values of the {rank} directions that are kept span a "
             f"factor of {spread:.1e}. Rounding errors, which are about {eps:.0e} "
             f"of the largest, are about {eps * spread:.0e} of the weakest. Keep "
             "fewer directions, or scale the dictionary functions to a similar "
             "size."
         )
-    return (
-        "The dictionary functions differ in size on the data: the largest "
-        f"singular value is {size_ratio:.1e} times the norm of the smallest "
-        f"function. Rounding errors, which are about {eps:.0e} of the largest, "
-        f"are about {eps * size_ratio:.0e} of the smallest. Scale the state or the "
-        "dictionary functions to a similar size."
-    )
+    return messages

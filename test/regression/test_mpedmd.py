@@ -648,28 +648,41 @@ def test_weakly_resolved_direction_is_kept_with_a_warning_about_accuracy():
     assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-3
 
 
-def test_small_functions_next_to_large_ones_give_a_warning_about_accuracy():
-    # With a state of size 1e4 the monomials range from 1 to 1e12. All seven
-    # directions are found, but the rounding errors of the cubic terms are a
-    # visible share of the constant and linear terms.
-    lifted, _, _, spectrum = lifted_circle(scale=1e4)
-
-    with pytest.warns(UserWarning, match="differ in size"):
-        regressor = MPEDMD(svd_rank=-1).fit(lifted)
-
-    assert regressor.state_matrix_.shape == (7, 7)
-    assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-6
-
-
-def test_moderate_differences_in_size_give_no_warning():
-    lifted, _, _, spectrum = lifted_circle(scale=1e2)
+@pytest.mark.parametrize("scale", [1e2, 1e4])
+def test_large_state_with_a_well_conditioned_projection_gives_no_warning(scale):
+    # The monomials then differ in size by up to 1e12, but the singular values
+    # of the seven retained directions span only about the scale.
+    lifted, _, _, spectrum = lifted_circle(scale=scale)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         regressor = MPEDMD(svd_rank=-1).fit(lifted)
 
     assert regressor.state_matrix_.shape == (7, 7)
-    assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-10
+    assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-8
+
+
+@pytest.mark.parametrize("svd_rank", [-1, 4, 0.999])
+def test_small_components_of_a_field_give_no_warning(svd_rank):
+    # Two travelling waves under a narrow envelope, on more grid points than
+    # snapshots. Far from the centre the components are smaller than the
+    # largest by twelve orders of magnitude. That is ordinary for a field and
+    # does no harm: the prediction is accurate relative to the field.
+    points = np.linspace(-1, 1, 200)
+    times = np.arange(41) * 2 * np.pi / 20
+    envelope = np.maximum(np.exp(-0.5 * (points / 0.08) ** 2), 1e-12)
+    waves = sum(
+        amplitude * np.cos(k * np.pi * points[None, :] - k * times[:, None])
+        for k, amplitude in ((3, 1.0), (7, 0.3))
+    )
+    field = waves * envelope
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        regressor = MPEDMD(svd_rank=svd_rank).fit(field)
+
+    assert regressor.ur.shape == (200, 4)
+    np.testing.assert_allclose(regressor.predict(field[:-1]), field[1:], atol=1e-10)
 
 
 def test_function_lost_to_its_small_size_is_reported():
@@ -682,8 +695,8 @@ def test_function_lost_to_its_small_size_is_reported():
         regressor = MPEDMD(svd_rank=-1).fit(psi_x * scale, psi_y * scale)
 
     assert regressor.state_matrix_.shape == (4, 4)
-    # one cause, one warning
-    assert len(caught) == 1
+    # the four directions that remain are well conditioned
+    assert not any("span a factor" in str(warning.message) for warning in caught)
 
 
 def test_optimal_threshold_keeps_no_direction_at_rounding_level():
@@ -718,9 +731,11 @@ def test_equal_number_of_another_type_means_the_same(svd_rank, same_as):
 
 
 def test_rank_error_of_the_default_points_to_svd_rank():
+    # the hint also says that the projection, unlike the default, depends on
+    # the size of the dictionary functions
     lifted, _, _, _ = lifted_circle()
 
-    with pytest.raises(ValueError, match="rank 7.*svd_rank"):
+    with pytest.raises(ValueError, match="rank 7.*svd_rank.*depends on the size"):
         MPEDMD().fit(lifted)
 
 
