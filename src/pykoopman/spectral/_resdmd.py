@@ -39,11 +39,18 @@ References:
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import numpy as np
 import scipy.linalg
+from sklearn.utils.validation import check_is_fitted
 
 from ..common._weighted import check_snapshot_pair
 from ..common._weighted import weighted_qr
+from ..koopman import Koopman
+from ..koopman_continuous import KoopmanContinuous
+from ..regression import EDMD
+from ..regression import MPEDMD
 
 
 def galerkin_matrices(psi_x, psi_y, weights=None):
@@ -238,6 +245,133 @@ def pseudospectrum_from_matrices(
     if return_eigenfunctions:
         return residuals, inv_sqrt_g @ vectors
     return residuals
+
+
+@dataclass(frozen=True, eq=False)
+class ResDMDResult:
+    """Residuals of the Koopman eigenpairs of a fitted model.
+
+    Attributes:
+        eigenvalues (numpy.ndarray): Discrete-time Koopman eigenvalues of the
+            model, with shape (n_eigenpairs,).
+        residuals (numpy.ndarray): ResDMD residual of each eigenpair, with
+            shape (n_eigenpairs,). A small residual means that the eigenpair
+            nearly satisfies the eigenvalue equation on the data; a large one
+            marks a spurious eigenpair.
+        coefficients (numpy.ndarray): Coefficients of the eigenfunctions in
+            the dictionary of the model, with shape
+            (n_functions, n_eigenpairs). Column ``j`` belongs to
+            ``eigenvalues[j]``, and ``observables.transform(x) @ coefficients``
+            evaluates the eigenfunctions at the states ``x``.
+    """
+
+    eigenvalues: np.ndarray
+    residuals: np.ndarray
+    coefficients: np.ndarray
+
+    def mask(self, threshold):
+        """Mark the eigenpairs whose residual is at most ``threshold``.
+
+        Args:
+            threshold (float): Largest residual to accept.
+
+        Returns:
+            numpy.ndarray: Boolean array of shape (n_eigenpairs,).
+        """
+        return self.residuals <= threshold
+
+
+def resdmd(model, x, y=None, weights=None):
+    """Compute the ResDMD residuals of the eigenpairs of a fitted model.
+
+    The eigenvalues and eigenfunctions are those of the model. The data on
+    which the residuals are evaluated may be the data the model was fitted to
+    or other snapshots of the same system.
+
+    Args:
+        model (pykoopman.Koopman): A fitted discrete-time model whose regressor
+            is :class:`pykoopman.regression.EDMD` or
+            :class:`pykoopman.regression.MPEDMD`.
+        x (numpy.ndarray): States, with shape (n_samples, n_input_features).
+        y (numpy.ndarray, optional): States one time step after ``x``, with
+            the same shape. If None, ``x`` is taken as a single trajectory, and
+            consecutive rows of the lifted trajectory form the snapshot pairs.
+            Defaults to None.
+        weights (None, float or numpy.ndarray, optional): Quadrature weights,
+            a positive scalar or one positive entry per snapshot pair. The
+            number of pairs is the number of rows that the observables return
+            for ``x``, minus one if ``y`` is None. Defaults to None, which
+            weights all pairs equally.
+
+    Returns:
+        ResDMDResult: The eigenvalues, their residuals and the coefficients of
+        the eigenfunctions.
+
+    Raises:
+        TypeError: If ``model`` is not a Koopman model.
+        NotImplementedError: If the model is a continuous-time model or uses
+            another regressor. For such models, evaluate a dictionary on the
+            data and call :func:`eigenpair_residuals` or :func:`pseudospectrum`.
+        ValueError: If the data are not 2-D arrays of matching shape. A list of
+            trajectories is not supported; pass snapshot pairs instead.
+    """
+    if not isinstance(model, Koopman):
+        raise TypeError(
+            "model must be a fitted pykoopman.Koopman instance; got "
+            f"{type(model).__name__}."
+        )
+    if isinstance(model, KoopmanContinuous):
+        raise NotImplementedError(
+            "resdmd supports discrete-time Koopman models only; got a "
+            "KoopmanContinuous model."
+        )
+    check_is_fitted(model, "_pipeline")
+    regressor = model._pipeline.steps[-1][1]
+    if not isinstance(regressor, (EDMD, MPEDMD)):
+        raise NotImplementedError(
+            "resdmd supports models fitted with the EDMD or MPEDMD regressor; "
+            f"got {type(regressor).__name__}. For other models, evaluate a "
+            "dictionary on the data and use eigenpair_residuals or "
+            "pseudospectrum."
+        )
+    psi_x, psi_y = _lifted_pairs(model, x, y)
+    # Row j of _compute_psi(identity) holds the coefficients of eigenfunction j
+    # in the dictionary, whatever convention the regressor stores them in.
+    coefficients = regressor._compute_psi(np.eye(psi_x.shape[1])).T
+    eigenvalues = model.lamda_array
+    residuals = eigenpair_residuals(psi_x, psi_y, eigenvalues, coefficients, weights)
+    return ResDMDResult(
+        eigenvalues=eigenvalues, residuals=residuals, coefficients=coefficients
+    )
+
+
+def _lifted_pairs(model, x, y):
+    """Evaluate the dictionary of ``model`` at the snapshot pairs."""
+    x = _as_states(x, "x")
+    lifted_x = model.observables.transform(x)
+    if y is None:
+        return lifted_x[:-1], lifted_x[1:]
+    y = _as_states(y, "y")
+    if x.shape != y.shape:
+        raise ValueError(
+            f"x and y must have the same shape; got {x.shape} and {y.shape}."
+        )
+    return lifted_x, model.observables.transform(y)
+
+
+def _as_states(states, name):
+    """Convert states to a 2-D array, rejecting lists of trajectories."""
+    try:
+        states = np.asarray(states)
+    except ValueError:
+        states = None
+    if states is None or states.ndim != 2 or states.dtype.kind not in "fciub":
+        raise ValueError(
+            f"{name} must be a 2-D array of shape (n_samples, n_input_features). "
+            "A list of trajectories is not supported; pass snapshot pairs x and "
+            "y instead."
+        )
+    return states
 
 
 def _minimal_residuals(l_mat, a_mat, g_mat, z, return_eigenfunctions):
