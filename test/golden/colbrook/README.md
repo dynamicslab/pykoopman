@@ -65,23 +65,40 @@ and their residuals:
   at 100 points and pseudoeigenfunctions at a few points, the latter up to a
   factor of modulus one.
 - `pykoopman.regression.MPEDMD` against `mpEDMDqr` and `mpEDMD`: the matrix,
-  the eigenvalues as sets, and the eigenvectors through the matrix they
-  diagonalize.
+  the eigenvalues as sets, and the eigenvectors, paired by eigenvalue, up to
+  a factor of modulus one.
 - `pykoopman.spectral.eigenpair_residuals` against `R`, with MATLAB's `V` and
   `LAM` as input, and `resdmd` on a fitted `Koopman` model with the `EDMD`
   regressor against `LAM` and `R` as matched sets.
 - `galerkin_matrices` against `G`, `A`, `L`. These come from the definition
   written in `run_reference.m`, not from a reference routine.
 
+The EDMD matrix `K` is stored for reference and is not compared.
+
 The reference has no routine and no example for eigenpair residuals with
 non-uniform weights, so that case is not compared with MATLAB. It is covered
 by the unit tests in `test/spectral`.
 
-The port differs from the reference on purpose in two places. It uses a dense
-Hermitian eigensolver where the reference calls `eigs`, and it returns zero
-where rounding makes the smallest eigenvalue negative, for which MATLAB
-returns an imaginary number. On these cases `eigs` and MATLAB's own dense
-solver differ by at most 1.4e-14 in the squared residual.
+The port differs from the reference on purpose in these places:
+
+- It uses a dense Hermitian eigensolver, on the symmetrized matrix, where the
+  reference calls `eigs`. On these cases `eigs` and MATLAB's own dense solver
+  differ by at most 1.4e-14 in the squared residual.
+- It returns zero where rounding makes the smallest eigenvalue negative, for
+  which MATLAB returns an imaginary number.
+- `pseudospectrum` and `MPEDMD` reject a dictionary that is rank deficient on
+  the data, and fewer snapshot pairs than functions, with an error.
+- `pseudospectrum_from_matrices` rescales `G` to a unit diagonal before it
+  regularizes, so that the result does not depend on the scaling of the
+  dictionary, and it rejects a numerically singular `G` with an error. The
+  rescaling moves the regularization slightly, which is why this routine
+  agrees with `KoopPseudoSpec` to 6e-13 and not to 1e-14.
+- Weights default to 1/M for M snapshot pairs, the choice of the reference
+  examples for equally weighted data.
+
+All three cases are well conditioned: the condition number of the weighted
+dictionary matrix is at most 18. They do not show how the two codes compare
+on ill-conditioned dictionaries.
 
 ## Agreement on the machine that produced the files
 
@@ -91,11 +108,13 @@ over the three cases:
 | Quantity | Largest difference | Tolerance in the tests |
 |---|---|---|
 | `G`, `A`, `L` | 5e-16, relative | 1e-12 |
-| squared residuals from both pseudospectrum routines, for residuals between 0.016 and 1.5 | 1.1e-14, absolute | 1e-9 relative plus 1e-12 times the norm of the matrix |
-| pseudoeigenfunctions | 5e-13, in 1 - overlap | 1e-9 |
+| squared residuals, `pseudospectrum` against `KoopPseudoSpecQR`, for residuals between 0.016 and 1.5 | 7e-15, absolute | 1e-9 relative plus 1e-12 times the norm of the matrix |
+| squared residuals, `pseudospectrum_from_matrices` against `KoopPseudoSpec` | 6e-13, absolute | the same |
+| pseudoeigenfunctions | 9e-16 and 4e-13 for the two routines, in 1 - overlap | 1e-9 |
 | mpEDMD matrix against `mpEDMDqr` | 1.4e-14, relative | 1e-10 |
 | mpEDMD matrix against `mpEDMD` | 9.5e-14, relative | 1e-9 |
-| mpEDMD eigenvalues | 9e-15 | 1e-10 |
+| mpEDMD eigenvalues | 9e-15 and 5e-14 for the two routines | 1e-10 and 1e-9 |
+| mpEDMD eigenvectors | 2e-15 and 9e-15 for the two routines, in 1 - overlap | 1e-9 and 1e-8 |
 | EDMD eigenpair residuals, MATLAB's eigenvectors | 6e-16, relative | 1e-9 |
 | eigenvalues and residuals from a fitted `Koopman` model | 4e-15 and 4e-14, relative | 1e-10 and 1e-9 |
 

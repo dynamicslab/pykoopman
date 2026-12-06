@@ -64,6 +64,55 @@ def shifted_form(g_mat, a_mat, l_mat, z):
     return l_mat - z * a_mat.conj().T - np.conj(z) * a_mat + abs(z) ** 2 * g_mat
 
 
+def circle_rotation_data(mix, m=32, alpha=0.7):
+    """Rotation of the circle by alpha with the dictionary exp(i k theta).
+
+    On equispaced points the Gram matrix is the identity and the Koopman
+    matrix is diagonal with the entries exp(i k alpha). With ``mix`` the
+    dictionary is multiplied by a fixed complex matrix, which keeps its span
+    and makes all matrices complex and full.
+
+    Returns psi_x, psi_y, the eigenvalues and the mixing matrix.
+    """
+    theta = 2 * np.pi * np.arange(m) / m
+    wavenumbers = np.arange(-3, 4)
+    mixing = np.eye(7, dtype=complex)
+    if mix:
+        rng = np.random.default_rng(11)
+        mixing = rng.standard_normal((7, 7)) + 1j * rng.standard_normal((7, 7))
+    psi_x = np.exp(1j * np.outer(theta, wavenumbers)) @ mixing
+    psi_y = np.exp(1j * np.outer(theta + alpha, wavenumbers)) @ mixing
+    return psi_x, psi_y, np.exp(1j * wavenumbers * alpha), mixing
+
+
+@pytest.mark.parametrize("mix", [False, True], ids=["fourier", "mixed"])
+def test_circle_rotation_has_known_pseudospectrum(mix):
+    # the operator is normal, so the residual at z is the distance to the spectrum
+    psi_x, psi_y, spectrum, _ = circle_rotation_data(mix)
+    z = np.array([0.3 + 0.2j, -1.1, 0.5j, 1.4 - 0.3j])
+    want = np.min(np.abs(z[:, None] - spectrum[None, :]), axis=1)
+
+    from_data = pseudospectrum(psi_x, psi_y, z)
+    from_matrices = pseudospectrum_from_matrices(*galerkin_matrices(psi_x, psi_y), z)
+
+    np.testing.assert_allclose(from_data, want, rtol=1e-10)
+    np.testing.assert_allclose(from_matrices, want, rtol=1e-9)
+
+
+@pytest.mark.parametrize("mix", [False, True], ids=["fourier", "mixed"])
+def test_circle_rotation_has_known_eigenpair_residuals(mix):
+    # for the eigenfunction exp(i k theta), res(z, g) = |exp(i k alpha) - z|
+    psi_x, psi_y, spectrum, mixing = circle_rotation_data(mix)
+    coefficients = np.linalg.inv(mixing)
+    z = 0.4 - 0.3j
+
+    exact = eigenpair_residuals(psi_x, psi_y, spectrum, coefficients)
+    shifted = eigenpair_residuals(psi_x, psi_y, np.full(7, z), coefficients)
+
+    assert np.all(exact < 1e-12)
+    np.testing.assert_allclose(shifted, np.abs(spectrum - z), rtol=1e-10)
+
+
 def test_galerkin_matrices_match_definition():
     psi_x, psi_y, w = random_complex_data()
 
@@ -326,3 +375,103 @@ def test_function_that_vanishes_on_the_data_is_rejected():
 
     with pytest.raises(ValueError, match="vanishes"):
         eigenpair_residuals(psi_x, psi_y, [0.5], np.zeros(5), w)
+
+
+def test_pseudospectrum_does_not_depend_on_the_scaling_of_the_dictionary():
+    psi_x, psi_y, w = random_complex_data()
+    scale = np.array([1.0, 1e6, 1e12, 1e18, 1e-6])
+    z = np.array([0.3 + 0.2j, -1.0, 0.5j])
+
+    scaled = pseudospectrum(psi_x * scale, psi_y * scale, z, w)
+
+    np.testing.assert_allclose(scaled, pseudospectrum(psi_x, psi_y, z, w), rtol=1e-9)
+
+
+def test_scaled_duplicate_of_a_function_is_rejected():
+    psi_x, psi_y, w = random_complex_data()
+    twice_x = np.column_stack([psi_x, 1e12 * psi_x[:, 0]])
+    twice_y = np.column_stack([psi_y, 1e12 * psi_y[:, 0]])
+
+    with pytest.raises(ValueError, match="rank 5"):
+        pseudospectrum(twice_x, twice_y, [0.5], w)
+
+
+def test_function_that_is_zero_on_the_snapshots_is_rejected():
+    psi_x, psi_y, w = random_complex_data()
+    psi_x[:, 2] = 0.0
+
+    with pytest.raises(ValueError, match="rank 4"):
+        pseudospectrum(psi_x, psi_y, [0.5], w)
+
+
+def test_nearly_dependent_dictionary_is_accepted():
+    # independent to one part in 1e10: badly conditioned, not rank deficient
+    psi_x, psi_y, w = random_complex_data()
+    noise = np.random.default_rng(8).standard_normal((2, psi_x.shape[0]))
+    near_x = np.column_stack([psi_x, psi_x[:, 0] + 1e-10 * noise[0]])
+    near_y = np.column_stack([psi_y, psi_y[:, 0] + 1e-10 * noise[1]])
+
+    res = pseudospectrum(near_x, near_y, [0.5], w)
+
+    assert np.all(np.isfinite(res))
+
+
+def test_matrix_form_rejects_a_singular_gram_matrix():
+    psi_x, psi_y, w = random_complex_data()
+    twice_x = np.column_stack([psi_x, psi_x[:, 0]])
+    twice_y = np.column_stack([psi_y, psi_y[:, 0]])
+    matrices = galerkin_matrices(twice_x, twice_y, w)
+
+    with pytest.raises(ValueError, match="singular"):
+        pseudospectrum_from_matrices(*matrices, [0.5])
+
+
+@pytest.mark.parametrize(
+    "gram", [np.zeros((3, 3)), -np.eye(3)], ids=["zero", "negative"]
+)
+def test_matrix_form_rejects_a_gram_matrix_that_is_not_positive_definite(gram):
+    with pytest.raises(ValueError, match="positive definite"):
+        pseudospectrum_from_matrices(gram, np.eye(3), np.eye(3), [0.5])
+
+
+def test_matrix_form_rejects_non_finite_matrices():
+    psi_x, psi_y, w = random_complex_data()
+    g_mat, a_mat, l_mat = galerkin_matrices(psi_x, psi_y, w)
+    a_mat[0, 1] = np.nan
+
+    with pytest.raises(ValueError, match="finite"):
+        pseudospectrum_from_matrices(g_mat, a_mat, l_mat, [0.5])
+
+
+def test_matrix_form_does_not_depend_on_the_scaling_of_the_dictionary():
+    psi_x, psi_y, w = random_complex_data()
+    scale = np.array([1.0, 1e3, 1e6, 1e-3, 1e-6])
+    z = np.array([0.3 + 0.2j, -1.0, 0.5j])
+    reference = pseudospectrum_from_matrices(*galerkin_matrices(psi_x, psi_y, w), z)
+
+    scaled = pseudospectrum_from_matrices(
+        *galerkin_matrices(psi_x * scale, psi_y * scale, w), z
+    )
+
+    np.testing.assert_allclose(scaled, reference, rtol=1e-8)
+
+
+def test_matrix_form_regularization_follows_the_reference():
+    # KoopPseudoSpec regularizes G by reg_param times its 2-norm
+    psi_x, psi_y, w = random_complex_data()
+    norms = np.linalg.norm(np.sqrt(w)[:, None] * psi_x, axis=0)
+    g_mat, a_mat, l_mat = galerkin_matrices(psi_x / norms, psi_y / norms, w)
+    z = np.array([0.3 + 0.2j, -1.0, 0.5j])
+    reg = 1e-2
+    values, basis = np.linalg.eigh(g_mat + np.linalg.norm(g_mat, 2) * reg * np.eye(5))
+    inv_sqrt = (basis / np.sqrt(values)) @ basis.conj().T
+    want = []
+    for point in z:
+        h = inv_sqrt @ shifted_form(g_mat, a_mat, l_mat, point) @ inv_sqrt
+        want.append(np.sqrt(np.linalg.eigvalsh((h + h.conj().T) / 2)[0]))
+
+    res = pseudospectrum_from_matrices(g_mat, a_mat, l_mat, z, reg_param=reg)
+
+    np.testing.assert_allclose(res, want, rtol=1e-10)
+    default = pseudospectrum_from_matrices(g_mat, a_mat, l_mat, z)
+    assert np.max(np.abs(res - default)) > 1e-4

@@ -38,6 +38,16 @@ class MPEDMD(BaseRegressor):
     trajectory. On dissipative data it still returns a unitary matrix, which
     then does not describe the decay.
 
+    The dictionary must be linearly independent on the data, because the
+    algorithm applies no rank truncation. Data on a lower-dimensional set, for
+    example a single periodic orbit, make a polynomial dictionary dependent,
+    and ``fit`` then raises an error.
+
+    The eigenvalues in ``eigenvalues_`` come from the unitary factor and are
+    accurate to about the condition number of the dictionary on the data times
+    the machine precision. Eigenvalues that are recomputed from
+    ``state_matrix_`` lose accuracy with the square of that condition number.
+
     This is a port of ``mpEDMDqr.m`` from
     https://github.com/MColbrook/spectralcomputations (commit 8e7d5e469168, MIT
     license, copyright 2026 Matthew Colbrook; see ``LICENSE-THIRD-PARTY``).

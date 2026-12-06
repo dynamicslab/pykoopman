@@ -6,6 +6,7 @@ import pykoopman as pk
 import pytest
 from pykoopman.regression import DMDc
 from pykoopman.regression import EDMD
+from pykoopman.regression import EDMDc
 from pykoopman.regression import KDMD
 from pykoopman.regression import MPEDMD
 from pykoopman.spectral import eigenpair_residuals
@@ -239,6 +240,15 @@ def test_kernel_dmd_model_is_rejected():
 def test_model_with_control_is_rejected(data_2D_linear_control_system):
     x, u, _, _ = data_2D_linear_control_system
     model = pk.Koopman(regressor=DMDc())
+    model.fit(x, u=u)
+
+    with pytest.raises(NotImplementedError, match="EDMD or MPEDMD"):
+        resdmd(model, x)
+
+
+def test_edmd_with_control_is_rejected(data_2D_linear_control_system):
+    x, u, _, _ = data_2D_linear_control_system
+    model = pk.Koopman(regressor=EDMDc())
     model.fit(x, u=u)
 
     with pytest.raises(NotImplementedError, match="EDMD or MPEDMD"):

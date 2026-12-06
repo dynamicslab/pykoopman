@@ -1,41 +1,11 @@
 """Residual dynamic mode decomposition (ResDMD).
 
-ResDMD measures how well a candidate eigenpair of the Koopman operator
-satisfies the eigenvalue equation on snapshot data. For a dictionary
-:math:`\\psi_1, \\dots, \\psi_N`, snapshot pairs :math:`(x_m, y_m = F(x_m))`
-and quadrature weights :math:`w_m`, let :math:`\\Psi_X` and :math:`\\Psi_Y`
-hold the dictionary evaluated at the :math:`x_m` and the :math:`y_m`, one row
-per pair, and :math:`W = \\mathrm{diag}(w)`. With
-
-.. math::
-    G = \\Psi_X^* W \\Psi_X, \\quad A = \\Psi_X^* W \\Psi_Y, \\quad
-    L = \\Psi_Y^* W \\Psi_Y,
-
-the residual of a pair :math:`(\\lambda, g)` is
-
-.. math::
-    \\mathrm{res}(\\lambda, g)^2 = \\frac{g^* (L - \\lambda A^* -
-    \\bar{\\lambda} A + |\\lambda|^2 G) g}{g^* G g},
-
-the quadrature approximation of :math:`\\|(\\mathcal{K} - \\lambda)
-\\psi_g\\| / \\|\\psi_g\\|` for :math:`\\psi_g = \\sum_j g_j \\psi_j`.
-
-The numerical routines are ports of ``KoopPseudoSpecQR.m`` and
+The definitions and references are in the documentation of
+:mod:`pykoopman.spectral`. The routines ``pseudospectrum`` and
+``pseudospectrum_from_matrices`` are ports of ``KoopPseudoSpecQR.m`` and
 ``KoopPseudoSpec.m`` from https://github.com/MColbrook/spectralcomputations
 (commit 8e7d5e469168, MIT license, copyright 2026 Matthew Colbrook; see
 ``LICENSE-THIRD-PARTY``).
-
-References:
-    `M.J. Colbrook, A. Townsend
-    "Rigorous data-driven computation of spectral properties of Koopman
-    operators for dynamical systems."
-    Communications on Pure and Applied Mathematics, 77(1), 221-283, 2024.
-    <https://doi.org/10.1002/cpa.22125>`_
-
-    `M.J. Colbrook, L.J. Ayton, M. Szőke
-    "Residual dynamic mode decomposition: robust and verified Koopmanism."
-    Journal of Fluid Mechanics, 955, A21, 2023.
-    <https://doi.org/10.1017/jfm.2022.1052>`_
 """
 from __future__ import annotations
 
@@ -86,10 +56,11 @@ def eigenpair_residuals(psi_x, psi_y, eigenvalues, coefficients, weights=None):
 
     ``||sqrt(W) (psi_y g - lam psi_x g)|| / ||sqrt(W) psi_x g||``,
 
-    which equals the matrix formula in the module docstring without its
-    cancellation for small residuals. A residual close to zero means that the
-    function ``psi g`` nearly satisfies the eigenvalue equation on the data,
-    while a spurious eigenpair of a finite matrix has a large residual.
+    which equals the matrix formula in the documentation of
+    :mod:`pykoopman.spectral` without its cancellation for small residuals. A
+    residual close to zero means that the function ``psi g`` nearly satisfies
+    the eigenvalue equation on the data, while a spurious eigenpair of a
+    finite matrix has a large residual.
 
     Args:
         psi_x (array-like): Dictionary evaluated at the snapshots, with shape
@@ -155,8 +126,10 @@ def pseudospectrum(psi_x, psi_y, z, weights=None, return_eigenfunctions=False):
     ``C^H C - z (Q^H C)^H - conj(z) Q^H C + |z|^2 I``. A dense Hermitian
     eigensolver replaces ``eigs``, and a smallest eigenvalue that rounding
     makes negative gives the residual zero. Because the residual is the square
-    root of an eigenvalue, values below about ``1e-8`` times the scale of the
-    data are not resolved.
+    root of an eigenvalue, it is resolved only down to about
+    ``1e-8 * (c + |z|)``, where ``c`` is the norm of ``C``; smaller residuals
+    may be returned as zero. This floor does not depend on the scale of the
+    data.
 
     Args:
         psi_x (array-like): Dictionary evaluated at the snapshots, with shape
@@ -196,10 +169,18 @@ def pseudospectrum_from_matrices(
 ):
     """Compute the smallest ResDMD residual from the matrices G, A and L.
 
-    This is a port of ``KoopPseudoSpec``. It gives the same quantity as
-    :func:`pseudospectrum` and is meant for cases in which only the matrices
-    are available. ``G`` is regularized by ``reg_param`` times its 2-norm before
-    its inverse square root is formed.
+    This is a port of ``KoopPseudoSpec``, for cases in which only the matrices
+    are available. In exact arithmetic it gives the same quantity as
+    :func:`pseudospectrum`. In floating point it is less accurate, because it
+    works with the Gram matrix, whose condition number is the square of that
+    of the dictionary on the data: the error of the squared residual grows
+    like the condition number of ``G`` times the machine precision. Prefer
+    :func:`pseudospectrum` whenever the data are available.
+
+    The matrices are first rescaled so that ``G`` has a unit diagonal, which
+    makes the result independent of how the dictionary functions are scaled.
+    As in the reference, ``G`` is then regularized by ``reg_param`` times its
+    2-norm before its inverse square root is formed.
 
     Args:
         G (array-like): Gram matrix ``psi_x^H W psi_x``, with shape
@@ -216,7 +197,11 @@ def pseudospectrum_from_matrices(
         numpy.ndarray or tuple: As for :func:`pseudospectrum`.
 
     Raises:
-        ValueError: If the matrices are not square or differ in shape.
+        ValueError: If the matrices are not square, differ in shape or are not
+            finite, or if ``G`` is not positive definite or is numerically
+            singular. The latter happens for a dictionary with linearly
+            dependent functions and for one that is too ill conditioned for
+            the matrix form.
     """
     g_mat = np.asarray(G)
     a_mat = np.asarray(A)
@@ -227,14 +212,36 @@ def pseudospectrum_from_matrices(
             "G, A and L must be square matrices of the same size; got shapes "
             f"{g_mat.shape}, {a_mat.shape} and {l_mat.shape}."
         )
+    if not all(np.isfinite(matrix).all() for matrix in (g_mat, a_mat, l_mat)):
+        raise ValueError("G, A and L must contain only finite values.")
     g_mat = (g_mat + g_mat.conj().T) / 2
     l_mat = (l_mat + l_mat.conj().T) / 2
-    regularized = g_mat + np.linalg.norm(g_mat, 2) * reg_param * np.eye(g_mat.shape[0])
+    diagonal = np.real(np.diag(g_mat))
+    if np.any(diagonal <= 0):
+        raise ValueError(
+            "G must be positive definite, but its diagonal has entries that are "
+            "not positive."
+        )
+    # Give every dictionary function unit norm. The residual does not depend
+    # on this scaling, but the regularization and the rounding errors do.
+    scaling = 1.0 / np.sqrt(diagonal)
+    g_mat = scaling[:, None] * g_mat * scaling
+    a_mat = scaling[:, None] * a_mat * scaling
+    l_mat = scaling[:, None] * l_mat * scaling
+    n_functions = g_mat.shape[0]
+    values = scipy.linalg.eigvalsh(g_mat)
+    if values[0] <= n_functions * np.finfo(float).eps * values[-1]:
+        raise ValueError(
+            "G is numerically singular or not positive definite: after scaling "
+            f"to a unit diagonal its eigenvalues range from {values[0]:.3g} to "
+            f"{values[-1]:.3g}. The dictionary has linearly dependent functions "
+            "on the data or is too ill conditioned for the matrix form. Remove "
+            "dependent functions, or use pseudospectrum on the data."
+        )
+    # the largest eigenvalue is the 2-norm of the Hermitian matrix G
+    regularized = g_mat + values[-1] * reg_param * np.eye(n_functions)
     values, basis = scipy.linalg.eigh(regularized)
-    scale = np.zeros_like(values)
-    nonzero = np.abs(values) > 0
-    scale[nonzero] = 1.0 / np.sqrt(np.abs(values[nonzero]))
-    inv_sqrt_g = (basis * scale) @ basis.conj().T
+    inv_sqrt_g = (basis / np.sqrt(values)) @ basis.conj().T
     residuals, vectors = _minimal_residuals(
         inv_sqrt_g @ l_mat @ inv_sqrt_g,
         inv_sqrt_g @ a_mat @ inv_sqrt_g,
@@ -243,7 +250,7 @@ def pseudospectrum_from_matrices(
         return_eigenfunctions,
     )
     if return_eigenfunctions:
-        return residuals, inv_sqrt_g @ vectors
+        return residuals, scaling[:, None] * (inv_sqrt_g @ vectors)
     return residuals
 
 

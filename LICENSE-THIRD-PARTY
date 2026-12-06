@@ -18,7 +18,9 @@ pykoopman.regression.MPEDMD are Python ports of the MATLAB routines
 Koopman_algorithms/KoopPseudoSpecQR.m, Koopman_algorithms/KoopPseudoSpec.m and
 Koopman_algorithms/mpEDMDqr.m. The test script
 test/golden/colbrook/run_reference.m contains three lines of
-chapter_11/damped_Duffing_oscillator_example.m.
+chapter_11/damped_Duffing_oscillator_example.m and repeats the lines with
+which KoopPseudoSpecQR.m and KoopPseudoSpec.m form the matrices that they pass
+to the eigensolver.
 
 MIT License
 

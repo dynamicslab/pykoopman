@@ -119,6 +119,30 @@ def test_fourier_dictionary_on_equispaced_circle_is_recovered():
     )
 
 
+def test_complex_dictionary_with_a_full_triangular_factor():
+    # Fourier modes mixed by a complex matrix S: the triangular factor of the
+    # data is complex and full, and the exact matrix S^-1 D S is unitary in
+    # the inner product of the data, so mpEDMD must return it.
+    m, alpha = 32, 0.7
+    theta = 2 * np.pi * np.arange(m) / m
+    wavenumbers = np.arange(-3, 4)
+    rng = np.random.default_rng(11)
+    mixing = rng.standard_normal((7, 7)) + 1j * rng.standard_normal((7, 7))
+    psi_x = np.exp(1j * np.outer(theta, wavenumbers)) @ mixing
+    psi_y = np.exp(1j * np.outer(theta + alpha, wavenumbers)) @ mixing
+    spectrum = np.exp(1j * wavenumbers * alpha)
+
+    regressor = MPEDMD().fit(psi_x, psi_y)
+
+    want = np.linalg.solve(mixing, spectrum[:, None] * mixing)
+    np.testing.assert_allclose(row_operator(regressor), want, atol=1e-10)
+    a = regressor.state_matrix_
+    v = regressor.eigenvectors_
+    np.testing.assert_allclose(a @ v, v * regressor.eigenvalues_, atol=1e-10)
+    np.testing.assert_allclose(regressor._compute_psi(v), np.eye(7), atol=1e-10)
+    np.testing.assert_allclose(regressor.predict(psi_x), psi_y, atol=1e-10)
+
+
 def test_matches_gram_square_root_form():
     # mpEDMD written with G^{1/2} instead of the QR factorization
     psi_x, psi_y, w = complex_pairs()
@@ -310,3 +334,20 @@ def test_follows_the_scikit_learn_estimator_protocol():
 
     assert regressor.get_params() == {}
     assert isinstance(clone(regressor), MPEDMD)
+
+
+def test_scaling_the_dictionary_gives_the_similar_operator():
+    # psi_x S K_s = psi_y S holds with K_s = S^-1 K S for a diagonal S
+    psi_x, psi_y, w = dissipative_pairs()
+    scale = np.array([1.0, 1e6, 1e12, 1e18, 1e-6])
+    reference = row_operator(MPEDMD().fit(psi_x, psi_y, sample_weight=w))
+
+    scaled = MPEDMD().fit(psi_x * scale, psi_y * scale, sample_weight=w)
+
+    np.testing.assert_allclose(
+        scale[:, None] * row_operator(scaled) / scale,
+        reference,
+        rtol=1e-8,
+        atol=1e-10,
+    )
+    np.testing.assert_allclose(np.abs(scaled.eigenvalues_), 1.0, atol=1e-12)

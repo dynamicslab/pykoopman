@@ -103,9 +103,15 @@ def weighted_qr(psi_x, sqrt_w):
             "functions."
         )
     q, r = scipy.linalg.qr(sqrt_w * psi_x, mode="economic")
-    singular_values = scipy.linalg.svdvals(r)
-    tolerance = singular_values[0] * max(n_pairs, n_functions) * np.finfo(float).eps
-    rank = int(np.count_nonzero(singular_values > tolerance))
+    # The rank is judged on columns of unit norm, because the algorithms that
+    # use this factorization do not depend on how the functions are scaled.
+    norms = np.linalg.norm(r, axis=0)
+    nonzero = norms > 0
+    rank = 0
+    if nonzero.any():
+        singular_values = scipy.linalg.svdvals(r[:, nonzero] / norms[nonzero])
+        tolerance = singular_values[0] * max(n_pairs, n_functions) * np.finfo(float).eps
+        rank = int(np.count_nonzero(singular_values > tolerance))
     if rank < n_functions:
         raise ValueError(
             f"The dictionary has rank {rank} on the data but {n_functions} "

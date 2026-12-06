@@ -174,19 +174,23 @@ def test_mpedmd_matches_mpedmdqr(ref):
     assert relative_error(k, ref["mpK"]) < 1e-10
     order = matched(regressor.eigenvalues_, ref["mpLAM"])
     np.testing.assert_allclose(regressor.eigenvalues_[order], ref["mpLAM"], atol=1e-10)
-    # MATLAB's eigenvectors diagonalize pykoopman's matrix and vice versa
-    coefficients = regressor._compute_psi(np.eye(k.shape[0])).T
-    assert relative_error(k @ ref["mpV"], ref["mpV"] * ref["mpLAM"]) < 1e-9
-    assert (
-        relative_error(ref["mpK"] @ coefficients, coefficients * regressor.eigenvalues_)
-        < 1e-9
-    )
+    # matched eigenvectors agree up to a factor of modulus one
+    coefficients = regressor._compute_psi(np.eye(k.shape[0])).T[:, order]
+    overlap = np.abs(np.sum(coefficients.conj() * (ref["G"] @ ref["mpV"]), axis=0))
+    np.testing.assert_allclose(overlap, 1.0, atol=1e-9)
 
 
 def test_mpedmd_matches_gram_form(ref):
     regressor = MPEDMD().fit(ref["PX"], ref["PY"], sample_weight=weights(ref))
 
     assert relative_error(regressor.state_matrix_.T, ref["mpK_gram"]) < 1e-9
+    order = matched(regressor.eigenvalues_, ref["mpLAM_gram"])
+    np.testing.assert_allclose(
+        regressor.eigenvalues_[order], ref["mpLAM_gram"], atol=1e-9
+    )
+    coefficients = regressor._compute_psi(np.eye(len(order))).T[:, order]
+    overlap = np.abs(np.sum(coefficients.conj() * (ref["G"] @ ref["mpV_gram"]), axis=0))
+    np.testing.assert_allclose(overlap, 1.0, atol=1e-8)
 
 
 def test_eigenpair_residuals_match_official_inline_lines(duffing):
