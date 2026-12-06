@@ -1,8 +1,12 @@
 """module for measure-preserving extended dmd"""
 from __future__ import annotations
 
+import numbers
+import warnings
+
 import numpy as np
 import scipy.linalg
+from pydmd.utils import compute_svd
 from sklearn.utils.validation import check_is_fitted
 
 from ..common._weighted import check_snapshot_pair
@@ -38,10 +42,25 @@ class MPEDMD(BaseRegressor):
     trajectory. On dissipative data it still returns a unitary matrix, which
     then does not describe the decay.
 
-    The dictionary must be linearly independent on the data, because the
-    algorithm applies no rank truncation. Data on a lower-dimensional set, for
-    example a single periodic orbit, make a polynomial dictionary dependent,
-    and ``fit`` then raises an error.
+    By default the dictionary must be linearly independent on the data, as for
+    the reference routine. Data on a lower-dimensional set, for example a
+    single periodic orbit, make a polynomial dictionary dependent, and ``fit``
+    then raises an error.
+
+    With ``svd_rank`` the dictionary is first projected onto leading singular
+    directions of the weighted data :math:`W^{1/2} \\Psi_X`, and the algorithm
+    above is applied to the projected dictionary. ``svd_rank=-1`` keeps all
+    directions that the data resolve, which removes the dependence. The
+    attribute ``ur`` then holds an orthonormal basis of the retained
+    directions, ``state_matrix_`` acts on the coordinates
+    :math:`\\mathrm{ur}^* \\psi(x)`, and ``predict`` returns
+    ``x @ conj(ur) @ state_matrix_.T @ ur.T``, all as for :class:`EDMD`. The
+    data may then also contain fewer snapshot pairs than dictionary functions,
+    as in a proper orthogonal decomposition of a high-dimensional state. The
+    script ``mpEDMD_turbulent_flow.m`` in the code that accompanies the
+    reference below prepares its dictionary in this way. Unlike the algorithm
+    without ``svd_rank``, the projection depends on how the dictionary
+    functions are scaled.
 
     The eigenvalues in ``eigenvalues_`` come from the unitary factor and are
     accurate to about the condition number of the dictionary on the data times
@@ -62,18 +81,40 @@ class MPEDMD(BaseRegressor):
     Attributes:
         _coef_ (numpy.ndarray): The matrix ``state_matrix_``.
         _state_matrix_ (numpy.ndarray): Transpose of the mpEDMD matrix, with
-            shape (n_input_features_, n_input_features_).
+            shape (r, r). Without ``svd_rank``, r is n_input_features_; with
+            it, r is the number of retained directions.
         _eigenvalues_ (numpy.ndarray): Eigenvalues of the mpEDMD matrix. They
             have modulus one.
         _eigenvectors_ (numpy.ndarray): Eigenvectors of ``state_matrix_``.
-        _unnormalized_modes (numpy.ndarray): The same eigenvectors, since no
-            rank truncation is applied.
+        _ur (numpy.ndarray): Orthonormal basis of the retained directions,
+            with shape (n_input_features_, r). The identity without
+            ``svd_rank``.
+        _unnormalized_modes (numpy.ndarray): ``ur`` times the eigenvectors.
         n_samples_ (int): Number of rows of the data passed to ``fit``.
         n_input_features_ (int): Number of dictionary functions.
     """
 
-    def __init__(self):
-        """Initialize the mpEDMD regressor, which has no parameters."""
+    def __init__(self, svd_rank=None):
+        """Initialize the mpEDMD regressor.
+
+        Args:
+            svd_rank (None, int or float, optional): Truncation of the
+                dictionary before mpEDMD is applied. ``None`` applies no
+                truncation and requires a dictionary that is linearly
+                independent on the data. Any other value projects the
+                dictionary onto leading singular directions of the weighted
+                data, which pydmd's ``compute_svd`` selects as it does for
+                :class:`EDMD`: a positive integer keeps at most that many
+                directions, a float between 0 and 1 keeps the smallest number
+                of directions whose squared singular values reach this share
+                of their sum, ``0`` applies the optimal hard threshold of
+                Gavish and Donoho, and ``-1`` or ``1.0`` keep all directions.
+                The integer ``1`` keeps one direction, while the float ``1.0``
+                keeps all. Directions whose singular value is zero up to
+                rounding are never kept, so that ``-1`` keeps exactly the
+                directions that the data resolve. Defaults to None.
+        """
+        self.svd_rank = svd_rank
 
     def fit(self, x, y=None, dt=None, sample_weight=None):
         """Fit the mpEDMD regressor to the given data.
@@ -97,10 +138,16 @@ class MPEDMD(BaseRegressor):
             self: Fitted MPEDMD instance.
 
         Raises:
-            ValueError: If the data or weights are invalid, or if the dictionary
-                is rank deficient on the data. The data must contain at least
-                as many snapshot pairs as there are dictionary functions.
+            ValueError: If ``svd_rank``, the data or the weights are invalid.
+                Without ``svd_rank`` also if the dictionary is rank deficient
+                on the data, or if the data contain fewer snapshot pairs than
+                there are dictionary functions.
+
+        Warns:
+            UserWarning: If ``svd_rank`` is an integer above the numerical rank
+                of the dictionary on the data. The numerical rank is then used.
         """
+        svd_rank = _check_svd_rank(self.svd_rank)
         x = np.asarray(x)
         if x.ndim != 2:
             raise ValueError(
@@ -114,7 +161,22 @@ class MPEDMD(BaseRegressor):
         psi_x, psi_y, sqrt_w = check_snapshot_pair(psi_x, psi_y, sample_weight)
         self.n_samples_, self.n_input_features_ = x.shape
 
-        q, r = weighted_qr(psi_x, sqrt_w)
+        if svd_rank is None:
+            ur = None
+            try:
+                q, r = weighted_qr(psi_x, sqrt_w)
+            except ValueError as error:
+                raise ValueError(
+                    f"{error} Alternatively, pass svd_rank to MPEDMD, for example "
+                    "svd_rank=-1, which projects the dictionary onto the "
+                    "directions that the data resolve."
+                ) from None
+        else:
+            ur = _leading_directions(psi_x, sqrt_w, svd_rank)
+            # From here on psi_x and psi_y hold the reduced dictionary, which
+            # is the dictionary times conj(ur).
+            psi_x, psi_y = psi_x @ ur.conj(), psi_y @ ur.conj()
+            q, r = weighted_qr(psi_x, sqrt_w)
         # T = R^{-H} psi_y^H sqrt(W) Q, from the triangular system R^H T = (...)
         t = scipy.linalg.solve_triangular(r, (sqrt_w * psi_y).conj().T @ q, trans="C")
         u, _, vh = scipy.linalg.svd(t)
@@ -128,11 +190,19 @@ class MPEDMD(BaseRegressor):
         self._coef_ = self._state_matrix_
         self._eigenvalues_ = np.diag(schur_form).copy()
         self._eigenvectors_ = r.T @ schur_vectors.conj()
-        self._ur = np.eye(self.n_input_features_)
-        self._unnormalized_modes = self._eigenvectors_
-        # Row j holds the dictionary coefficients of eigenfunction j. This is
-        # the inverse of the eigenvector matrix, computed without inverting it.
-        self._tmp_compute_psi = scipy.linalg.solve_triangular(r, schur_vectors).T
+        # Row j holds the coefficients of eigenfunction j in the dictionary
+        # that entered the factorization. This is the inverse of the
+        # eigenvector matrix, computed without inverting it.
+        coefficients = scipy.linalg.solve_triangular(r, schur_vectors).T
+        self._truncated = ur is not None
+        if self._truncated:
+            self._ur = ur
+            self._unnormalized_modes = ur @ self._eigenvectors_
+            self._tmp_compute_psi = coefficients @ ur.conj().T
+        else:
+            self._ur = np.eye(self.n_input_features_)
+            self._unnormalized_modes = self._eigenvectors_
+            self._tmp_compute_psi = coefficients
 
         return self
 
@@ -146,6 +216,9 @@ class MPEDMD(BaseRegressor):
             y (numpy.ndarray): Prediction of x one timestep in the future.
         """
         check_is_fitted(self, "_coef_")
+        if self._truncated:
+            # project onto the retained directions, advance and lift back
+            return x @ self._ur.conj() @ self._state_matrix_.T @ self._ur.T
         y = x @ self._state_matrix_.T
         return y
 
@@ -193,7 +266,9 @@ class MPEDMD(BaseRegressor):
         The mpEDMD state transition matrix.
 
         This is the transpose of the mpEDMD matrix K, so that it advances a
-        column vector of dictionary values by one time step.
+        column vector of dictionary values by one time step. With ``svd_rank``
+        the vector holds the coordinates ``ur^* psi(x)`` of the dictionary
+        values in the retained directions.
 
         Returns:
             numpy.ndarray: The state transition matrix.
@@ -235,9 +310,10 @@ class MPEDMD(BaseRegressor):
     @property
     def unnormalized_modes(self):
         """
-        The eigenvectors of the state transition matrix.
+        The eigenvectors of the state transition matrix in the dictionary.
 
-        mpEDMD applies no rank truncation, so these equal ``eigenvectors_``.
+        These are ``ur @ eigenvectors_``. Without ``svd_rank`` they equal
+        ``eigenvectors_``.
 
         Returns:
             numpy.ndarray: The unnormalized modes.
@@ -251,13 +327,96 @@ class MPEDMD(BaseRegressor):
     @property
     def ur(self):
         """
-        The projection matrix, which is the identity for mpEDMD.
+        The basis of the directions onto which the dictionary is projected.
+
+        Without ``svd_rank`` this is the identity. With ``svd_rank`` its
+        columns are orthonormal: they are the leading left singular vectors
+        of the transposed weighted data, as for EDMD, and the projected
+        dictionary is the dictionary times ``conj(ur)``.
 
         Returns:
-            numpy.ndarray: The identity matrix.
+            numpy.ndarray: The basis, with one direction per column.
 
         Raises:
             NotFittedError: If the regressor is not fitted yet.
         """
         check_is_fitted(self, "_ur")
         return self._ur
+
+
+def _check_svd_rank(svd_rank):
+    """Translate ``svd_rank`` into the value that pydmd's ``compute_svd`` takes.
+
+    pydmd reads a number as "keep everything" unless it is zero, lies strictly
+    between zero and one, or is a Python ``int`` of at least one, so that it
+    reads a numpy integer as "keep everything" too. Here a numpy integer is a
+    number of directions, and -1 and 1.0 are the only values that are accepted
+    for "keep everything".
+
+    Args:
+        svd_rank: The parameter of :class:`MPEDMD`.
+
+    Returns:
+        None for no projection, -1 for all directions, 0 for the optimal hard
+        threshold, a Python int for a number of directions, or a float in
+        (0, 1) for a share of the energy.
+
+    Raises:
+        ValueError: If ``svd_rank`` is none of these.
+    """
+    if svd_rank is None:
+        return None
+    is_bool = isinstance(svd_rank, (bool, np.bool_))
+    if isinstance(svd_rank, numbers.Real) and not is_bool:
+        if svd_rank == -1 or svd_rank == 0:
+            return int(svd_rank)
+        if 0 < svd_rank < 1:
+            return float(svd_rank)
+        if isinstance(svd_rank, numbers.Integral):
+            if svd_rank >= 1:
+                return int(svd_rank)
+        elif svd_rank == 1:
+            return -1
+    raise ValueError(
+        "svd_rank must be None, -1, 0, a positive integer or a float in (0, 1]; "
+        f"got {svd_rank!r}."
+    )
+
+
+def _leading_directions(psi_x, sqrt_w, svd_rank):
+    """Orthonormal basis of the directions of the dictionary that are kept.
+
+    Args:
+        psi_x (numpy.ndarray): Dictionary evaluated at the snapshots, with shape
+            (n_pairs, n_functions).
+        sqrt_w (numpy.ndarray): Square roots of the quadrature weights, with
+            shape (n_pairs, 1).
+        svd_rank (int or float): A value returned by :func:`_check_svd_rank`
+            other than None.
+
+    Returns:
+        numpy.ndarray: Left singular vectors of the transposed weighted
+        dictionary matrix, as :class:`EDMD` stores them in ``ur``, with shape
+        (n_functions, rank).
+
+    Raises:
+        ValueError: If the dictionary vanishes on the data.
+    """
+    ur, singular_values, _ = compute_svd((sqrt_w * psi_x).T, svd_rank)
+    # A singular value at rounding level would be divided by, and the unitary
+    # factor would then hide that the result is noise. The threshold is the
+    # one that numpy.linalg.matrix_rank applies.
+    tolerance = singular_values[0] * max(psi_x.shape) * np.finfo(float).eps
+    rank = int(np.count_nonzero(singular_values > tolerance))
+    if rank == 0:
+        raise ValueError(
+            "The dictionary vanishes on the data, so that no direction can be kept."
+        )
+    if svd_rank >= 1 and rank < svd_rank:
+        warnings.warn(
+            f"svd_rank={svd_rank} exceeds the numerical rank {rank} of the "
+            f"dictionary on the data; {rank} directions are kept.",
+            UserWarning,
+            stacklevel=3,
+        )
+    return ur[:, :rank]

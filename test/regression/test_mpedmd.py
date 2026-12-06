@@ -1,11 +1,15 @@
 """Tests for the measure-preserving EDMD regressor."""
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pykoopman as pk
 import pytest
 import scipy.linalg
+from pykoopman.regression import EDMD
 from pykoopman.regression import MPEDMD
+from scipy.optimize import linear_sum_assignment
 from sklearn.base import clone
 from sklearn.exceptions import NotFittedError
 
@@ -53,6 +57,85 @@ def row_operator(regressor):
 
 def gram(psi_x, weights):
     return psi_x.conj().T @ (weights[:, None] * psi_x)
+
+
+def fourier_pairs(m=32, alpha=0.7):
+    """Fourier modes on an equispaced circle, before and after a rotation.
+
+    The modes exp(i k theta), k = -3, ..., 3, are orthonormal for the weights
+    1/m, and the rotation by alpha multiplies mode k by exp(i k alpha).
+    Returns the modes at the nodes, at the rotated nodes, and these factors.
+    """
+    theta = 2 * np.pi * np.arange(m) / m
+    wavenumbers = np.arange(-3, 4)
+    return (
+        np.exp(1j * np.outer(theta, wavenumbers)),
+        np.exp(1j * np.outer(theta + alpha, wavenumbers)),
+        np.exp(1j * wavenumbers * alpha),
+    )
+
+
+AMPLITUDES = np.array([0.25, 2.0, 8.0, 0.5, 4.0, 1.0, 0.125])
+
+
+def fourier_pairs_with_known_singular_values(amplitudes=AMPLITUDES, seed=12):
+    """Ten dependent functions whose data have the given singular values.
+
+    With the orthonormal Fourier modes F and a matrix Q with orthonormal
+    columns, psi = F diag(amplitudes) Q^H is a singular value decomposition of
+    the data. Returns psi_x, psi_y, Q and the factors by which the rotation
+    multiplies the modes.
+    """
+    f_x, f_y, spectrum = fourier_pairs()
+    rng = np.random.default_rng(seed)
+    q = np.linalg.qr(rng.standard_normal((10, 7)) + 1j * rng.standard_normal((10, 7)))
+    q = q[0]
+    return (f_x * amplitudes) @ q.conj().T, (f_y * amplitudes) @ q.conj().T, q, spectrum
+
+
+def scaled_complex_pairs(m=50, seed=3):
+    """Random complex dictionary values with columns of different size.
+
+    The singular values of the data are well separated, so that the directions
+    which a truncation retains do not depend on rounding.
+    """
+    rng = np.random.default_rng(seed)
+    scale = np.array([4.0, 2.5, 1.5, 1.0, 0.6, 0.3])
+    psi_x = (rng.standard_normal((m, 6)) + 1j * rng.standard_normal((m, 6))) * scale
+    psi_y = (rng.standard_normal((m, 6)) + 1j * rng.standard_normal((m, 6))) * scale
+    return psi_x, psi_y, rng.uniform(0.5, 1.5, m)
+
+
+def lifted_circle():
+    """Monomials up to degree three along full periods of a plane rotation.
+
+    On a circle the ten monomials span the trigonometric polynomials of degree
+    three, a space of dimension seven, on which the rotation by theta has the
+    eigenvalues exp(i k theta), k = -3, ..., 3. Returns the lifted trajectory,
+    the observables, the rotation matrix and these eigenvalues.
+    """
+    traj, a, theta = rotation_trajectory()
+    observables = pk.observables.Polynomial(degree=3).fit(traj)
+    spectrum = np.exp(1j * theta * np.arange(-3, 4))
+    return observables.transform(traj), observables, a, spectrum
+
+
+def lifted_operator(regressor):
+    """The matrix L of predict(x) = x @ L on the full dictionary.
+
+    Unlike state_matrix_ and ur, it does not depend on the basis that the
+    singular value decomposition returns for the retained directions.
+    """
+    ur = regressor.ur
+    return ur.conj() @ regressor.state_matrix_.T @ ur.T
+
+
+def spectrum_distance(got, want):
+    """Largest distance between two sets of eigenvalues after pairing them."""
+    assert np.shape(got) == np.shape(want)
+    cost = np.abs(np.asarray(want)[:, None] - np.asarray(got)[None, :])
+    rows, cols = linear_sum_assignment(cost)
+    return cost[rows, cols].max()
 
 
 def test_eigenvalues_lie_on_unit_circle():
@@ -332,8 +415,9 @@ def test_unfitted_regressor_raises():
 def test_follows_the_scikit_learn_estimator_protocol():
     regressor = MPEDMD()
 
-    assert regressor.get_params() == {}
+    assert regressor.get_params() == {"svd_rank": None}
     assert isinstance(clone(regressor), MPEDMD)
+    assert clone(MPEDMD(svd_rank=3)).svd_rank == 3
 
 
 def test_scaling_the_dictionary_gives_the_similar_operator():
@@ -351,3 +435,358 @@ def test_scaling_the_dictionary_gives_the_similar_operator():
         atol=1e-10,
     )
     np.testing.assert_allclose(np.abs(scaled.eigenvalues_), 1.0, atol=1e-12)
+
+
+def test_svd_rank_resolves_a_rank_deficient_dictionary():
+    # Seven Fourier modes are mixed into ten functions by a complex matrix.
+    # pinv(mix) D mix maps psi_x to psi_y exactly and is unitary on the seven
+    # directions that the data resolve, so mpEDMD must return it.
+    f_x, f_y, spectrum = fourier_pairs()
+    rng = np.random.default_rng(11)
+    mix = rng.standard_normal((7, 10)) + 1j * rng.standard_normal((7, 10))
+    psi_x, psi_y = f_x @ mix, f_y @ mix
+
+    regressor = MPEDMD(svd_rank=-1).fit(psi_x, psi_y)
+
+    assert regressor.state_matrix_.shape == (7, 7)
+    assert regressor.ur.shape == (10, 7)
+    want = np.linalg.pinv(mix) @ (spectrum[:, None] * mix)
+    np.testing.assert_allclose(lifted_operator(regressor), want, atol=1e-10)
+    assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-10
+    np.testing.assert_allclose(regressor.predict(psi_x), psi_y, atol=1e-10)
+
+
+def test_svd_rank_keeps_the_directions_with_the_largest_singular_values():
+    # The four largest amplitudes belong to the modes 2, 4, 1 and 5, and the
+    # rotation multiplies each retained mode by its own factor.
+    psi_x, psi_y, q, spectrum = fourier_pairs_with_known_singular_values()
+    kept = [2, 4, 1, 5]
+
+    regressor = MPEDMD(svd_rank=4).fit(psi_x, psi_y)
+
+    assert regressor.state_matrix_.shape == (4, 4)
+    assert regressor.ur.shape == (10, 4)
+    want = (q[:, kept] * spectrum[kept]) @ q[:, kept].conj().T
+    np.testing.assert_allclose(lifted_operator(regressor), want, atol=1e-10)
+    assert spectrum_distance(regressor.eigenvalues_, spectrum[kept]) < 1e-10
+
+
+@pytest.mark.parametrize("share, rank", [(0.7, 1), (0.9, 2), (0.95, 3), (0.999, 5)])
+def test_svd_rank_between_zero_and_one_is_a_share_of_the_energy(share, rank):
+    # The squared singular values 64, 16, 4, 1, 0.25, ... have the cumulative
+    # shares 0.750, 0.938, 0.984, 0.996, 0.9991, ...
+    psi_x, psi_y, _, _ = fourier_pairs_with_known_singular_values()
+
+    regressor = MPEDMD(svd_rank=share).fit(psi_x, psi_y)
+
+    assert regressor.state_matrix_.shape == (rank, rank)
+
+
+def test_truncated_fit_is_mpedmd_in_the_projected_dictionary():
+    # The reduced dictionary is psi @ p, with the leading right singular
+    # vectors p of the weighted data.
+    psi_x, psi_y, w = scaled_complex_pairs()
+    sqrt_w = np.sqrt(w)[:, None]
+    p = np.linalg.svd(sqrt_w * psi_x, full_matrices=False)[2].conj().T[:, :3]
+    reference = MPEDMD().fit(psi_x @ p, psi_y @ p, sample_weight=w)
+
+    regressor = MPEDMD(svd_rank=3).fit(psi_x, psi_y, sample_weight=w)
+
+    want = p @ row_operator(reference) @ p.conj().T
+    np.testing.assert_allclose(lifted_operator(regressor), want, atol=1e-10)
+    assert spectrum_distance(regressor.eigenvalues_, reference.eigenvalues_) < 1e-10
+    # each eigenfunction agrees with one of the reference up to a factor of
+    # modulus one
+    coefficients = regressor._compute_psi(np.eye(6)).T
+    want_coefficients = p @ reference._compute_psi(np.eye(3)).T
+    overlap = np.abs(coefficients.conj().T @ gram(psi_x, w) @ want_coefficients)
+    np.testing.assert_allclose(overlap.max(axis=0), 1.0, atol=1e-9)
+
+
+def test_truncated_operator_is_unitary_in_the_reduced_gram_inner_product():
+    psi_x, psi_y, w = dissipative_pairs()
+
+    regressor = MPEDMD(svd_rank=3).fit(psi_x, psi_y, sample_weight=w)
+
+    assert regressor.eigenvalues_.shape == (3,)
+    np.testing.assert_allclose(np.abs(regressor.eigenvalues_), 1.0, atol=1e-12)
+    basis = regressor.ur.conj()
+    k = row_operator(regressor)
+    g = basis.conj().T @ gram(psi_x, w) @ basis
+    np.testing.assert_allclose(k.conj().T @ g @ k, g, atol=1e-11 * np.linalg.norm(g))
+
+
+def test_truncated_eigenfunctions_are_gram_orthonormal_eigenvectors():
+    psi_x, psi_y, w = dissipative_pairs()
+
+    regressor = MPEDMD(svd_rank=3).fit(psi_x, psi_y, sample_weight=w)
+
+    coefficients = regressor._compute_psi(np.eye(5)).T
+    assert coefficients.shape == (5, 3)
+    np.testing.assert_allclose(
+        lifted_operator(regressor) @ coefficients,
+        coefficients * regressor.eigenvalues_,
+        atol=1e-10,
+    )
+    np.testing.assert_allclose(
+        coefficients.conj().T @ gram(psi_x, w) @ coefficients, np.eye(3), atol=1e-10
+    )
+
+
+def test_truncated_attributes_follow_the_regressor_conventions():
+    psi_x, psi_y, w = scaled_complex_pairs()
+    x_col = psi_x[:3].T
+
+    regressor = MPEDMD(svd_rank=4).fit(psi_x, psi_y, sample_weight=w)
+
+    a = regressor.state_matrix_
+    v = regressor.eigenvectors_
+    ur = regressor.ur
+    assert a.shape == (4, 4)
+    assert ur.shape == (6, 4)
+    np.testing.assert_allclose(ur.conj().T @ ur, np.eye(4), atol=1e-12)
+    np.testing.assert_allclose(a @ v, v * regressor.eigenvalues_, atol=1e-10)
+    np.testing.assert_array_equal(regressor.coef_, a)
+    np.testing.assert_allclose(regressor.unnormalized_modes, ur @ v, atol=1e-12)
+    np.testing.assert_allclose(
+        regressor._compute_phi(x_col), ur.conj().T @ x_col, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        regressor._compute_psi(x_col),
+        np.linalg.solve(v, ur.conj().T @ x_col),
+        atol=1e-10,
+    )
+    np.testing.assert_allclose(
+        regressor.predict(psi_x), psi_x @ ur.conj() @ a.T @ ur.T, atol=1e-12
+    )
+
+
+@pytest.mark.parametrize("svd_rank", [3, 0, 0.9, -1, 1.0])
+def test_svd_rank_keeps_the_same_directions_as_edmd(svd_rank):
+    # For equal weights the weighted data are a multiple of the data, so both
+    # regressors truncate the same singular value decomposition.
+    psi_x, psi_y, _ = scaled_complex_pairs()
+    edmd = EDMD(svd_rank=svd_rank).fit(psi_x, psi_y)
+
+    regressor = MPEDMD(svd_rank=svd_rank).fit(psi_x, psi_y)
+
+    assert regressor.ur.shape == edmd.ur.shape
+    np.testing.assert_allclose(
+        regressor.ur @ regressor.ur.conj().T, edmd.ur @ edmd.ur.conj().T, atol=1e-10
+    )
+
+
+def test_numpy_integer_svd_rank_is_a_number_of_directions():
+    psi_x, psi_y, _ = scaled_complex_pairs()
+
+    regressor = MPEDMD(svd_rank=np.int64(3)).fit(psi_x, psi_y)
+
+    assert regressor.state_matrix_.shape == (3, 3)
+
+
+def test_integer_above_the_numerical_rank_is_reduced_with_a_warning():
+    lifted, _, _, spectrum = lifted_circle()
+
+    with pytest.warns(UserWarning, match="numerical rank 7"):
+        regressor = MPEDMD(svd_rank=10).fit(lifted)
+
+    assert regressor.state_matrix_.shape == (7, 7)
+    assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-10
+    np.testing.assert_allclose(regressor.predict(lifted[:-1]), lifted[1:], atol=1e-10)
+
+
+@pytest.mark.parametrize("svd_rank", [-1, 1.0, 7])
+def test_polynomials_on_a_circle_reproduce_the_rotation(svd_rank):
+    lifted, observables, a, spectrum = lifted_circle()
+    radius = np.hypot(1.0, 0.5)
+    angles = np.random.default_rng(0).uniform(0, 2 * np.pi, 5)
+    new = radius * np.column_stack([np.cos(angles), np.sin(angles)])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        regressor = MPEDMD(svd_rank=svd_rank).fit(lifted)
+
+    assert regressor.state_matrix_.shape == (7, 7)
+    assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-10
+    # The retained functions span all polynomials on the circle, so the model
+    # is exact at points of the circle that are not in the data.
+    np.testing.assert_allclose(
+        regressor.predict(observables.transform(new)),
+        observables.transform(new @ a.T),
+        atol=1e-10,
+    )
+
+
+def test_small_singular_value_above_rounding_is_kept():
+    # One mode is a million times weaker than the others. The data still
+    # resolve it, so "all directions" must include it.
+    amplitudes = np.array([1.0, 2.0, 1e-6, 0.5, 4.0, 1.5, 3.0])
+    psi_x, psi_y, _, spectrum = fourier_pairs_with_known_singular_values(amplitudes)
+
+    regressor = MPEDMD(svd_rank=-1).fit(psi_x, psi_y)
+
+    assert regressor.state_matrix_.shape == (7, 7)
+    assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-8
+
+
+def test_rank_error_of_the_default_points_to_svd_rank():
+    lifted, _, _, _ = lifted_circle()
+
+    with pytest.raises(ValueError, match="rank 7.*svd_rank"):
+        MPEDMD().fit(lifted)
+
+
+def test_too_few_pairs_error_of_the_default_points_to_svd_rank():
+    psi_x, psi_y, _ = dissipative_pairs()
+
+    with pytest.raises(ValueError, match="at least as many.*svd_rank"):
+        MPEDMD().fit(psi_x[:4], psi_y[:4])
+
+
+def test_sample_weight_two_equals_a_repeated_pair_with_truncation():
+    # the weights also enter the singular value decomposition
+    psi_x, psi_y, _ = scaled_complex_pairs()
+    w = np.ones(psi_x.shape[0])
+    w[0] = 2.0
+    repeated = MPEDMD(svd_rank=3).fit(
+        np.vstack([psi_x[:1], psi_x]), np.vstack([psi_y[:1], psi_y])
+    )
+
+    weighted = MPEDMD(svd_rank=3).fit(psi_x, psi_y, sample_weight=w)
+
+    np.testing.assert_allclose(
+        lifted_operator(weighted), lifted_operator(repeated), atol=1e-10
+    )
+
+
+def test_fewer_pairs_than_functions_are_accepted_with_svd_rank():
+    # one period of a plane rotation, embedded in forty dimensions
+    traj, _, theta = rotation_trajectory(n_periods=1)
+    embedding = np.linalg.qr(np.random.default_rng(5).standard_normal((40, 2)))[0]
+    lifted = traj @ embedding.T
+
+    regressor = MPEDMD(svd_rank=-1).fit(lifted)
+
+    assert regressor.ur.shape == (40, 2)
+    want = np.exp([1j * theta, -1j * theta])
+    assert spectrum_distance(regressor.eigenvalues_, want) < 1e-10
+    np.testing.assert_allclose(regressor.predict(lifted[:-1]), lifted[1:], atol=1e-10)
+
+
+def test_real_data_gives_real_truncated_operator_and_prediction():
+    psi_x, psi_y, w = dissipative_pairs()
+
+    regressor = MPEDMD(svd_rank=3).fit(psi_x, psi_y, sample_weight=w)
+
+    assert np.isrealobj(regressor.state_matrix_)
+    assert np.isrealobj(regressor.ur)
+    assert np.isrealobj(regressor.predict(psi_x))
+
+
+@pytest.mark.parametrize(
+    "svd_rank",
+    [-2, 2.5, 5.0, -0.5, float("nan"), float("inf"), "full", True, 1j, [3]],
+    ids=[
+        "minus-two",
+        "two-and-a-half",
+        "five-as-a-float",
+        "negative-share",
+        "nan",
+        "infinity",
+        "string",
+        "bool",
+        "complex",
+        "list",
+    ],
+)
+def test_bad_svd_rank_is_rejected_by_fit(svd_rank):
+    psi_x, psi_y, _ = dissipative_pairs()
+    regressor = MPEDMD(svd_rank=svd_rank)
+
+    with pytest.raises(ValueError, match="svd_rank"):
+        regressor.fit(psi_x, psi_y)
+
+
+def test_dictionary_that_vanishes_on_the_data_is_rejected_with_svd_rank():
+    with pytest.raises(ValueError, match="vanishes"):
+        MPEDMD(svd_rank=-1).fit(np.zeros((6, 3)), np.ones((6, 3)))
+
+
+@pytest.mark.parametrize("scale", [1e-20, 1e10])
+def test_truncation_does_not_depend_on_the_overall_size_of_the_data(scale):
+    # the threshold for a vanishing singular value is relative to the largest
+    lifted, _, _, spectrum = lifted_circle()
+
+    regressor = MPEDMD(svd_rank=-1).fit(scale * lifted)
+
+    assert regressor.state_matrix_.shape == (7, 7)
+    assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-10
+
+
+@pytest.mark.parametrize("first, second", [(3, None), (None, 3)])
+def test_refit_with_another_svd_rank_replaces_the_fitted_state(first, second):
+    psi_x, psi_y, _ = dissipative_pairs()
+    x_col = psi_x[:3].T
+    reference = MPEDMD(svd_rank=second).fit(psi_x, psi_y)
+    regressor = MPEDMD(svd_rank=first).fit(psi_x, psi_y)
+
+    regressor.set_params(svd_rank=second).fit(psi_x, psi_y)
+
+    for name in ("ur", "state_matrix_", "eigenvalues_", "unnormalized_modes"):
+        np.testing.assert_allclose(
+            getattr(regressor, name), getattr(reference, name), rtol=0, atol=1e-12
+        )
+    np.testing.assert_allclose(
+        regressor._compute_psi(x_col), reference._compute_psi(x_col), atol=1e-12
+    )
+    np.testing.assert_allclose(
+        regressor.predict(psi_x), reference.predict(psi_x), atol=1e-12
+    )
+
+
+def test_truncation_works_in_koopman_pipeline_on_a_trajectory():
+    traj, _, theta = rotation_trajectory()
+    spectrum = np.exp(1j * theta * np.arange(-3, 4))
+
+    model = pk.Koopman(
+        observables=pk.observables.Polynomial(degree=3), regressor=MPEDMD(svd_rank=-1)
+    )
+    model.fit(traj)
+
+    assert model.A.shape == (7, 7)
+    assert model.ur.shape == (10, 7)
+    assert model.C.shape == (2, 7)
+    assert model.W.shape == (2, 7)
+    assert spectrum_distance(model.lamda_array, spectrum) < 1e-10
+    np.testing.assert_allclose(model.predict(traj[:-1]), traj[1:], atol=1e-10)
+    np.testing.assert_allclose(
+        model.simulate(traj[0], n_steps=10), traj[1:11], atol=1e-10
+    )
+    psi = model.psi(traj.T)
+    np.testing.assert_allclose(
+        psi[:, 1:], model.lamda_array[:, None] * psi[:, :-1], atol=1e-10
+    )
+    phi = model.phi(traj.T)
+    assert phi.shape == (7, len(traj))
+    np.testing.assert_allclose(phi[:, 1:], model.A @ phi[:, :-1], atol=1e-10)
+
+
+def test_truncation_works_in_koopman_pipeline_on_snapshot_pairs():
+    _, a, _ = rotation_trajectory()
+    rng = np.random.default_rng(4)
+    x = rng.uniform(-1, 1, (60, 2))
+    y = x @ a.T
+    observables = pk.observables.Polynomial(degree=2)
+
+    model = pk.Koopman(observables=observables, regressor=MPEDMD(svd_rank=4))
+    model.fit(x, y)
+
+    assert model.A.shape == (4, 4)
+    assert model.ur.shape == (6, 4)
+    np.testing.assert_allclose(np.abs(model.lamda_array), 1.0, atol=1e-12)
+    lifted_step = (
+        model.observables.transform(x) @ model.ur.conj() @ model.A.T @ model.ur.T
+    )
+    np.testing.assert_allclose(
+        model.predict(x), model.observables.inverse(lifted_step), atol=1e-12
+    )
