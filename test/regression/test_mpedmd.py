@@ -182,11 +182,10 @@ def test_recovers_rotation_from_full_periods():
     regressor = MPEDMD().fit(traj)
 
     np.testing.assert_allclose(regressor.state_matrix_, a, atol=1e-12)
-    np.testing.assert_allclose(
-        np.sort_complex(regressor.eigenvalues_),
-        np.sort_complex(np.exp([1j * theta, -1j * theta])),
-        atol=1e-12,
-    )
+    # Compared as sets: the real parts of the conjugate pair agree up to
+    # rounding, so the order after sorting would depend on the platform.
+    spectrum = np.exp([1j * theta, -1j * theta])
+    assert spectrum_distance(regressor.eigenvalues_, spectrum) < 1e-12
     np.testing.assert_allclose(regressor.predict(traj[:-1]), traj[1:], atol=1e-12)
 
 
