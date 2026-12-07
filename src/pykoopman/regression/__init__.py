@@ -8,11 +8,13 @@ from ._edmd import EDMD
 from ._edmdc import EDMDc
 from ._havok import HAVOK
 from ._kdmd import KDMD
+from ._mpedmd import MPEDMD
 from ._nndmd import NNDMD
 
 __all__ = [
     "PyDMDRegressor",
     "EDMD",
+    "MPEDMD",
     "KDMD",
     "DMDc",
     "EDMDc",
