@@ -4,13 +4,16 @@ The files ``colbrook/reference_*.mat`` hold inputs together with the output
 that the official MATLAB routines gave for them. The files
 ``colbrook/truncated_*.mat`` hold the output of the official mpEDMD routines
 for the same inputs after the dictionary was projected onto leading singular
-directions of the weighted data. ``colbrook/README.md`` says how the files
-were produced. The tests feed the stored inputs to pykoopman and compare with
-the stored MATLAB output, so they need no MATLAB.
+directions of the weighted data. The Lorenz case stores an observable along a
+trajectory, from which the tests build the delay-embedding dictionary of the
+reference example, 10^4 snapshot pairs of 500 functions. ``colbrook/README.md``
+says how the files were produced. The tests feed the stored inputs to
+pykoopman and compare with the stored MATLAB output, so they need no MATLAB.
 """
 from __future__ import annotations
 
 import pathlib
+import types
 
 import numpy as np
 import pykoopman as pk
@@ -53,6 +56,39 @@ def truncated(request):
     return load(request.param), load_truncated(request.param)
 
 
+def delay_pairs(series, n_delays, n_pairs):
+    """Delay-embedding dictionary of a scalar series, as the reference builds it.
+
+    Column j of the first matrix holds series[m + j] for the snapshots
+    m = 0, ..., n_pairs - 1, and the second matrix is one step later.
+    """
+    index = np.arange(n_pairs)[:, None] + np.arange(n_delays)[None, :]
+    return series[index], series[index + 1]
+
+
+@pytest.fixture(scope="module")
+def lorenz():
+    """The Lorenz case: MATLAB output, the delay dictionary, a fitted MPEDMD."""
+    ref = load("lorenz")
+    n_delays, n_pairs = int(ref["n_delays"]), int(ref["n_pairs"])
+    psi_x, psi_y = delay_pairs(ref["g"], n_delays, n_pairs)
+    return types.SimpleNamespace(
+        ref=ref,
+        psi_x=psi_x,
+        psi_y=psi_y,
+        gram=psi_x.T @ psi_x / n_pairs,
+        regressor=MPEDMD().fit(psi_x, psi_y),
+    )
+
+
+@pytest.fixture(scope="module")
+def lorenz_truncated(lorenz):
+    """MATLAB output for the projected Lorenz dictionary, and the fitted MPEDMD."""
+    want = load_truncated("lorenz")
+    regressor = MPEDMD(svd_rank=int(want["rank"])).fit(lorenz.psi_x, lorenz.psi_y)
+    return want, regressor
+
+
 def weights(ref):
     """Quadrature weights of a case: a float if uniform, else a vector."""
     w = ref["W"]
@@ -83,6 +119,41 @@ def squared_residual_tolerance(ref):
     _, r = np.linalg.qr(sqrt_w * ref["PX"])
     c_norm = np.linalg.norm((sqrt_w * ref["PY"]) @ np.linalg.inv(r), 2)
     return 1e-12 * (c_norm + np.abs(ref["z_pts"])) ** 2
+
+
+ROUTINES = [("mpEDMDqr", 1e-10, 1e-9), ("mpEDMD", 1e-9, 1e-8)]
+
+
+def assert_truncated_agreement(regressor, gram, want, routine, tolerance, overlap):
+    """Compare a truncated regressor with the output of one mpEDMD routine.
+
+    ``gram`` is the Gram matrix of the full dictionary. Nothing that is
+    compared depends on the basis of the retained directions.
+    """
+    suffix = "" if routine == "mpEDMDqr" else "_gram"
+    want_k, want_lam, want_v = (want[key + suffix] for key in ("mpK", "mpLAM", "mpV"))
+    ur, basis = regressor.ur, want["V"]
+    # the same directions are retained
+    assert relative_error(ur.conj() @ ur.T, basis @ basis.conj().T) < 1e-10
+    # the same operator on the dictionary
+    k = ur.conj() @ regressor.state_matrix_.T @ ur.T
+    assert relative_error(k, basis @ want_k @ basis.conj().T) < tolerance
+    order = matched(regressor.eigenvalues_, want_lam)
+    np.testing.assert_allclose(regressor.eigenvalues_[order], want_lam, atol=tolerance)
+    # matched eigenvectors agree up to a factor of modulus one
+    coefficients = regressor._compute_psi(np.eye(len(ur))).T[:, order]
+    overlaps = np.abs(np.sum(coefficients.conj() * (gram @ basis @ want_v), axis=0))
+    np.testing.assert_allclose(overlaps, 1.0, atol=overlap)
+
+
+def spectral_measure(coefficients, gram, column):
+    """Weights of the spectral measure of one dictionary function.
+
+    The eigenvectors in the columns of ``coefficients`` are orthonormal in the
+    inner product of the data, so the weights add up to the squared norm of
+    the function.
+    """
+    return np.abs(coefficients.conj().T @ gram[:, column]) ** 2
 
 
 def test_reference_files_come_from_matlab_r2024b(ref):
@@ -282,31 +353,140 @@ def test_truncated_reference_projects_onto_weighted_singular_vectors(truncated):
     assert relative_error(want["G"], np.diag(singular_values[:rank] ** 2)) < 1e-12
 
 
-@pytest.mark.parametrize(
-    "routine, tolerance, overlap_tolerance",
-    [("mpEDMDqr", 1e-10, 1e-9), ("mpEDMD", 1e-9, 1e-8)],
-)
+@pytest.mark.parametrize("routine, tolerance, overlap", ROUTINES)
 def test_truncated_mpedmd_matches_matlab_on_the_projected_dictionary(
-    truncated, routine, tolerance, overlap_tolerance
+    truncated, routine, tolerance, overlap
 ):
     ref, want = truncated
-    suffix = "" if routine == "mpEDMDqr" else "_gram"
-    want_k, want_lam, want_v = (want[key + suffix] for key in ("mpK", "mpLAM", "mpV"))
     regressor = MPEDMD(svd_rank=int(want["rank"]))
     regressor.fit(ref["PX"], ref["PY"], sample_weight=weights(ref))
 
-    ur, basis = regressor.ur, want["V"]
-    # the same directions are retained
-    assert relative_error(ur.conj() @ ur.T, basis @ basis.conj().T) < 1e-10
-    # the same operator on the dictionary
-    k = ur.conj() @ regressor.state_matrix_.T @ ur.T
-    assert relative_error(k, basis @ want_k @ basis.conj().T) < tolerance
-    order = matched(regressor.eigenvalues_, want_lam)
-    np.testing.assert_allclose(regressor.eigenvalues_[order], want_lam, atol=tolerance)
-    # matched eigenvectors agree up to a factor of modulus one
-    coefficients = regressor._compute_psi(np.eye(len(ur))).T[:, order]
-    overlap = np.abs(np.sum(coefficients.conj() * (ref["G"] @ basis @ want_v), axis=0))
-    np.testing.assert_allclose(overlap, 1.0, atol=overlap_tolerance)
+    assert_truncated_agreement(regressor, ref["G"], want, routine, tolerance, overlap)
+
+
+def test_lorenz_reference_has_the_size_of_the_reference_example(lorenz):
+    ref = lorenz.ref
+
+    assert (ref["n_delays"], ref["n_pairs"], ref["dt"]) == (500, 10**4, 0.1)
+    assert len(ref["g"]) == 10**4 + 500
+    assert lorenz.psi_x.shape == (10**4, 500)
+    # the observable tanh((x y - 3 z) / 5) lies between -1 and 1
+    assert np.abs(ref["g"]).max() <= 1
+    assert str(ref["matlab_version"]).startswith("24.2")
+
+
+def test_lorenz_mpedmd_matches_mpedmdqr(lorenz):
+    ref, regressor = lorenz.ref, lorenz.regressor
+
+    order = matched(regressor.eigenvalues_, ref["mpLAM"])
+    np.testing.assert_allclose(regressor.eigenvalues_[order], ref["mpLAM"], atol=1e-10)
+    # the matrix, through its action on the stored probe vectors
+    k = regressor.state_matrix_.T
+    assert relative_error(k @ ref["probe"], ref["mpK_probe"]) < 1e-10
+
+
+def test_lorenz_spectral_measure_matches_matlab(lorenz):
+    ref, regressor = lorenz.ref, lorenz.regressor
+    order = matched(regressor.eigenvalues_, ref["mpLAM"])
+    coefficients = regressor._compute_psi(np.eye(500)).T[:, order]
+
+    # the observable is the first function of the delay dictionary
+    measure = spectral_measure(coefficients, lorenz.gram, 0)
+
+    mass = lorenz.gram[0, 0]
+    np.testing.assert_allclose(measure, ref["MU"], atol=1e-9 * mass)
+    np.testing.assert_allclose(measure.sum(), mass, rtol=1e-10)
+
+
+def test_lorenz_mpedmd_matches_gram_form(lorenz):
+    ref, regressor = lorenz.ref, lorenz.regressor
+
+    order = matched(regressor.eigenvalues_, ref["mpLAM_gram"])
+    np.testing.assert_allclose(
+        regressor.eigenvalues_[order], ref["mpLAM_gram"], atol=1e-9
+    )
+    k = regressor.state_matrix_.T
+    assert relative_error(k @ ref["probe"], ref["mpK_gram_probe"]) < 1e-9
+    coefficients = regressor._compute_psi(np.eye(500)).T[:, order]
+    measure = spectral_measure(coefficients, lorenz.gram, 0)
+    np.testing.assert_allclose(measure, ref["MU_gram"], atol=1e-8 * lorenz.gram[0, 0])
+
+
+def test_lorenz_time_delay_model_reproduces_matlab(lorenz):
+    ref = lorenz.ref
+    series = ref["g"][:, None]
+    model = pk.Koopman(
+        observables=pk.observables.TimeDelay(delay=1, n_delays=499),
+        regressor=MPEDMD(),
+    )
+    model.fit(series)
+
+    # TimeDelay orders the delays from the latest value to the earliest, the
+    # reference from the earliest to the latest
+    lifted = model.observables.transform(series)
+    np.testing.assert_array_equal(lifted[:-1], lorenz.psi_x[:, ::-1])
+    k = model.A.T[::-1, ::-1]
+    assert relative_error(k @ ref["probe"], ref["mpK_probe"]) < 1e-10
+
+    result = resdmd(model, series)
+    order = matched(result.eigenvalues, ref["mpLAM"])
+    np.testing.assert_allclose(result.eigenvalues[order], ref["mpLAM"], atol=1e-10)
+    np.testing.assert_allclose(result.residuals[order], ref["R"], rtol=1e-9)
+    # for the model the observable is the last function of the dictionary
+    measure = spectral_measure(
+        result.coefficients[:, order], lorenz.gram[::-1, ::-1], -1
+    )
+    np.testing.assert_allclose(measure, ref["MU"], atol=1e-9 * lorenz.gram[0, 0])
+
+
+def test_lorenz_pseudospectrum_matches_koop_pseudo_spec_qr(lorenz):
+    ref = lorenz.ref
+
+    res = pseudospectrum(lorenz.psi_x, lorenz.psi_y, ref["z_pts"])
+
+    # The matrices of the routine have a norm of about one here, and the
+    # squared residuals lie between 1e-7 and 0.25.
+    np.testing.assert_allclose(
+        res**2, np.real(ref["RES_qr"] ** 2), rtol=1e-9, atol=1e-11
+    )
+    np.testing.assert_allclose(
+        res**2, np.maximum(ref["RES_qr_dense_sq"], 0.0), rtol=1e-9, atol=1e-11
+    )
+
+
+def test_lorenz_truncated_reference_keeps_fewer_directions_at_a_clear_gap(
+    lorenz, lorenz_truncated
+):
+    ref, (want, _) = lorenz.ref, lorenz_truncated
+    rank, basis, singular_values = int(want["rank"]), want["V"], want["S"]
+
+    assert rank == ref["rank"] < 500
+    assert basis.shape == (500, rank)
+    # MATLAB decomposed the delay dictionary of the stored series
+    np.testing.assert_allclose(
+        np.linalg.svd(lorenz.psi_x / 100, compute_uv=False),
+        singular_values,
+        rtol=1e-12,
+    )
+    assert relative_error(want["G"], np.diag(singular_values[:rank] ** 2)) < 1e-12
+    # the singular values come in pairs; the rank lies at a gap between two
+    gap = singular_values[rank - 1] - singular_values[rank]
+    assert gap > 1e-2 * singular_values[0]
+    # the truncation is more than a change of basis: the operator differs
+    k = basis @ want["mpK"] @ basis.conj().T
+    assert relative_error(k @ ref["probe"], ref["mpK_probe"]) > 0.1
+    assert str(want["matlab_version"]).startswith("24.2")
+
+
+@pytest.mark.parametrize("routine, tolerance, overlap", ROUTINES)
+def test_lorenz_truncated_mpedmd_matches_matlab(
+    lorenz, lorenz_truncated, routine, tolerance, overlap
+):
+    want, regressor = lorenz_truncated
+
+    assert_truncated_agreement(
+        regressor, lorenz.gram, want, routine, tolerance, overlap
+    )
 
 
 def test_eigenpair_residuals_match_official_inline_lines(duffing):

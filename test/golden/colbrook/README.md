@@ -4,6 +4,9 @@ The files `reference_*.mat` hold inputs together with the output that the
 official MATLAB routines of M. J. Colbrook gave for them. The files
 `truncated_*.mat` hold the output of the official mpEDMD routines for the same
 inputs after the dictionary was projected onto leading singular directions.
+For the Lorenz case, which has the size of the official example, the files
+hold an observable along a trajectory and compact output, and the tests build
+the dictionary of 10^4 x 500 values themselves.
 `test/golden/test_colbrook_reference.py` feeds the stored inputs to pykoopman
 and compares the results with the stored MATLAB output, so the tests need no
 MATLAB.
@@ -12,8 +15,8 @@ MATLAB.
 
 The reference files are not part of this repository. The first six were
 fetched at the commits below, and each of them was checked against its git
-blob hash, again before the run for the truncated cases. The last one was
-read online.
+blob hash, again before the runs for the truncated cases and for the Lorenz
+case. The last two were read online.
 
 | File | Repository and commit | Git blob | License |
 |---|---|---|---|
@@ -24,21 +27,35 @@ read online.
 | `chapter_11/damped_Duffing_oscillator_example.m` (source of three lines in `run_reference.m`; not run) | same | `e9b48e3d9e237d8a78fdeea6eedb0bcb1b5956fc` | MIT |
 | `mpEDMD.m` | [MColbrook/Measure-preserving-Extended-Dynamic-Mode-Decomposition][mp] at `e473dee7b32d4e88a9e2cdec7ca5e3601482a551` | `46abd39e7b99186cc0ff46a6f3191f90198cea04` | BSD-2-Clause |
 | `mpEDMD_turbulent_flow.m` (model for the projection in `run_truncated_reference.m`; read online, neither fetched nor run) | same | `620d891fb53c1c35e9e24080db9091717ded8fef` | BSD-2-Clause |
+| `Lorenz_simple_example.m` (setting of the Lorenz case; read online, neither fetched nor run) | same | `4c0b4cc0f8ec8d16e234520334c24c3e9b3eedce` | BSD-2-Clause |
 
-Both reference runs used MATLAB 24.2.0.2712019 (R2024b) on Windows 11, on
-2026-12-06.
+The reference runs used MATLAB 24.2.0.2712019 (R2024b) on Windows 11, on
+2026-12-06 for the first three cases and on 2026-12-07 for the Lorenz case.
 
 ## Cases
 
-`make_inputs.py` creates the inputs. Its only random ingredient is one seeded
-sample, and it integrates with a fixed-step Runge-Kutta scheme, so the inputs
-can be recreated.
+`make_inputs.py` creates the inputs. Its random ingredients are seeded, and it
+integrates with a fixed-step Runge-Kutta scheme, so the inputs can be
+recreated.
 
 | Case | System | Data | Dictionary | Weights |
 |---|---|---|---|---|
 | `duffing` | damped Duffing oscillator of the book example, time step 0.3 | 300 random states in [-1.5, 1.5]^2 | `pykoopman.observables.Polynomial(degree=4)`, 15 real functions | uniform, 1/300 |
 | `pendulum` | nonlinear pendulum, time step 0.5 | 14 x 14 Gauss-Legendre grid on [-pi, pi] x [-2.5, 2.5] | exp(i k x1) exp(-(x2 - c)^2 / 2 + i c x2), 15 complex functions with a complex Gram matrix | Gauss-Legendre |
 | `gauss_map` | F(x) = exp(-2 x^2) - 1 - exp(-2) on [-1, 0] | 60 Gauss-Legendre nodes | Legendre polynomials of degree 0 to 15 | Gauss-Legendre |
+| `lorenz` | Lorenz system with sigma = 10, beta = 8/3, rho = 28, time step 0.1 | one trajectory on the attractor, 10^4 snapshot pairs | 500 delays of the observable g = tanh((x y - 3 z) / 5), real | uniform, 1/10^4 |
+
+The Lorenz case has the setting and the size of `Lorenz_simple_example.m`:
+the same observable, time step, number of delays and number of snapshot
+pairs, and the same routine, `mpEDMDqr`. Two things differ. The trajectory
+comes from the Runge-Kutta scheme of `make_inputs.py` with the step 0.001,
+started at (1, 1, 1) with the first 100 time units discarded, and not from
+`ode45` with a random initial state, so it is another trajectory on the same
+attractor. And the reference file stores the observable along the trajectory
+(`g`, 10500 values) in place of the two dictionary matrices, which hold 10^4
+x 500 values each. `run_lorenz_reference.m` and the tests build them from `g`:
+column j holds g at the snapshots m + j, and the second matrix is one step
+later.
 
 ## What MATLAB computed
 
@@ -82,6 +99,31 @@ percent of the largest singular value, so that the retained directions do not
 depend on rounding. The singular values of `pendulum` come in three groups of
 five that agree to about 1e-8, which leaves 5 and 10 as the only ranks at
 which a truncation of that case is well defined.
+
+`run_lorenz_reference.m` reads `inputs_lorenz.mat`, builds the delay
+dictionary and stores in `reference_lorenz.mat`, next to the inputs (`g`,
+`n_delays`, `n_pairs`, `dt`, `rank`, `probe`, `z_pts`):
+
+- `mpLAM`: the 500 eigenvalues from `mpEDMDqr(PX, PY, 1/M)`;
+- `mpK_probe`: the matrix `mpK` of that routine times the four vectors in
+  `probe`. The matrix itself, 500 x 500, is not stored;
+- `MU`: the weights of the spectral measure of g at the eigenvalues,
+  `abs(mpV'*G(:,1)).^2` with `G = PX'*PX/M`. This is the quantity that the
+  official example plots as a distribution function;
+- `R`: the residuals of the 500 eigenpairs of mpEDMD, from the residual line
+  of the book example quoted above;
+- `mpLAM_gram`, `mpK_gram_probe`, `MU_gram`: the same from `mpEDMD(G, A)`;
+- `RES_qr`, `RES_qr_dense_sq`: output of `KoopPseudoSpecQR` at the six points
+  in `z_pts`, and the dense eigenvalues behind it;
+- `matlab_version`.
+
+It stores in `truncated_lorenz.mat` what `run_truncated_reference.m` stores
+for the other cases, for 15 directions. The singular values of the delay
+dictionary come in pairs, and the gap after the fifteenth is 2.0 percent of
+the largest one. The script also writes `lorenz_full_matrices.mat` with the
+complete matrices `mpK` and `mpV` of both routines. That file has 11 MB and
+is not stored here. It served one comparison on the machine of the run,
+which is reported below.
 
 ## What is compared, and what is not
 
@@ -140,6 +182,30 @@ optimal hard threshold follow pydmd, and the unit tests in
 `test/regression/test_mpedmd.py` cover them, together with known answers for
 dictionaries that are rank deficient on the data.
 
+On the Lorenz case the tests compare, at the size of the official example:
+
+- `MPEDMD` against `mpEDMDqr` and `mpEDMD`: the 500 eigenvalues as sets, the
+  matrix through its action on the probe vectors, and the spectral measure of
+  g. The tests compute its weights from the eigenvectors that pykoopman
+  returns, since pykoopman has no function for spectral measures.
+- A `Koopman` model with `TimeDelay(delay=1, n_delays=499)` observables and
+  `MPEDMD`, fitted to the series `g`: the matrix, the eigenvalues, the
+  residuals of `resdmd` against `R`, and the spectral measure. `TimeDelay`
+  orders the delays from the latest value to the earliest, so the tests
+  reverse the order of the dictionary.
+- `pseudospectrum` against `KoopPseudoSpecQR` at six points.
+- `MPEDMD(svd_rank=15)` against `truncated_lorenz.mat`, as for the other
+  cases. The weights are 1/M here, so the projection is the one of
+  `mpEDMD_turbulent_flow.m` itself.
+
+The Lorenz case has limits as well. The trajectory is not the one of the
+official script, as said above. The data are real and equally weighted, so
+the case cannot detect a wrong conjugation or a wrong use of the weights:
+hand-made mutants of these two kinds pass its tests, and `pendulum` and
+`gauss_map` cover them. The squared residual at z = 1 is 1.1e-7, where both
+codes are accurate to about 1e-15 absolutely and therefore to about 1e-8
+relatively.
+
 The port differs from the reference on purpose in these places:
 
 - It uses a dense Hermitian eigensolver, on the symmetrized matrix, where the
@@ -158,14 +224,14 @@ The port differs from the reference on purpose in these places:
 - Weights default to 1/M for M snapshot pairs, the choice of the reference
   examples for equally weighted data.
 
-All three cases are well conditioned: the condition number of the weighted
-dictionary matrix is at most 18. They do not show how the two codes compare
-on ill-conditioned dictionaries.
+All four cases are well conditioned: the condition number of the weighted
+dictionary matrix is at most 18 for the first three and 26 for `lorenz`. They
+do not show how the two codes compare on ill-conditioned dictionaries.
 
 ## Agreement on the machine that produced the files
 
 Largest differences between pykoopman (numpy 1.26.0, scipy 1.11.2) and MATLAB
-over the three cases:
+over the first three cases:
 
 | Quantity | Largest difference | Tolerance in the tests |
 |---|---|---|
@@ -188,6 +254,19 @@ over the three cases:
 One residual in `duffing`, that of the constant function with eigenvalue one,
 is at rounding level (about 1e-15) in both codes and is compared absolutely.
 
+Differences on the Lorenz case, the same with pydmd 0.4.1 and 2025.8.1:
+
+| Quantity | Difference | Tolerance in the tests |
+|---|---|---|
+| eigenvalues against `mpEDMDqr` and `mpEDMD` | 2.3e-14 and 2.2e-14 | 1e-10 and 1e-9 |
+| mpEDMD matrix on the probe vectors | 7.8e-15 and 1.8e-14, relative | 1e-10 and 1e-9 |
+| spectral measure of g | 2.7e-14 and 2.4e-14 of its mass | 1e-9 and 1e-8 |
+| `Koopman` model with `TimeDelay` | 8.3e-15 for the matrix, 2.3e-14 for the eigenvalues, 1.5e-12 for the residuals, relative, and 2.6e-14 of the mass for the measure | 1e-10, 1e-10, 1e-9 and 1e-9 |
+| squared residuals of the pseudospectrum, for residuals between 3.3e-4 and 0.5 | 3.0e-15 against `KoopPseudoSpecQR` and 4.2e-15 against the dense eigenvalues, absolute | 1e-9 relative plus 1e-11 |
+| 15 directions against `mpEDMDqr` | 3.7e-15 for the projector, 3.9e-15 for the matrix, 2.2e-15 for the eigenvalues, 1.8e-15 in 1 - overlap | 1e-10, 1e-10, 1e-10 and 1e-9 |
+| the same against `mpEDMD` | 4.5e-15 for the matrix, 3.5e-15 for the eigenvalues, 2.2e-15 in 1 - overlap | 1e-9, 1e-9 and 1e-8 |
+| complete matrices, measured once and not stored | 7.3e-15 for `mpK`, relative, and 1.7e-14 in 1 - overlap for the 500 eigenvectors | no test |
+
 ## Recreating the files
 
     python make_inputs.py INPUTS
@@ -200,7 +279,13 @@ afterwards. The truncated cases read their inputs from those copies:
 
     matlab -wait -batch "addpath('THIS_FOLDER'); run_truncated_reference('REFERENCE', 'THIS_FOLDER', 'OUTPUTS')"
 
-Copy `OUTPUTS/truncated_*.mat` into this folder afterwards.
+Copy `OUTPUTS/truncated_*.mat` into this folder afterwards. The Lorenz case
+has its own script, which reads `INPUTS/inputs_lorenz.mat`:
+
+    matlab -wait -batch "addpath('THIS_FOLDER'); run_lorenz_reference('REFERENCE', 'INPUTS', 'OUTPUTS')"
+
+Copy `OUTPUTS/reference_lorenz.mat` and `OUTPUTS/truncated_lorenz.mat` into
+this folder afterwards, and leave `OUTPUTS/lorenz_full_matrices.mat` out.
 
 [book]: https://github.com/MColbrook/spectralcomputations
 [mp]: https://github.com/MColbrook/Measure-preserving-Extended-Dynamic-Mode-Decomposition
