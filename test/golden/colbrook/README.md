@@ -1,15 +1,19 @@
 # Reference data from Colbrook's MATLAB code
 
 The files `reference_*.mat` hold inputs together with the output that the
-official MATLAB routines of M. J. Colbrook gave for them.
+official MATLAB routines of M. J. Colbrook gave for them. The files
+`truncated_*.mat` hold the output of the official mpEDMD routines for the same
+inputs after the dictionary was projected onto leading singular directions.
 `test/golden/test_colbrook_reference.py` feeds the stored inputs to pykoopman
 and compares the results with the stored MATLAB output, so the tests need no
 MATLAB.
 
 ## Reference code
 
-The reference files are not part of this repository. They were fetched at the
-commits below, and each file was checked against its git blob hash.
+The reference files are not part of this repository. The first six were
+fetched at the commits below, and each of them was checked against its git
+blob hash, again before the run for the truncated cases. The last one was
+read online.
 
 | File | Repository and commit | Git blob | License |
 |---|---|---|---|
@@ -19,8 +23,9 @@ commits below, and each file was checked against its git blob hash.
 | `utils/parfor_progress.m` (progress display that the two pseudospectrum routines call) | same | `f55ca4bc94b27ac2074521d1da403b39203bf91d` | MIT |
 | `chapter_11/damped_Duffing_oscillator_example.m` (source of three lines in `run_reference.m`; not run) | same | `e9b48e3d9e237d8a78fdeea6eedb0bcb1b5956fc` | MIT |
 | `mpEDMD.m` | [MColbrook/Measure-preserving-Extended-Dynamic-Mode-Decomposition][mp] at `e473dee7b32d4e88a9e2cdec7ca5e3601482a551` | `46abd39e7b99186cc0ff46a6f3191f90198cea04` | BSD-2-Clause |
+| `mpEDMD_turbulent_flow.m` (model for the projection in `run_truncated_reference.m`; read online, neither fetched nor run) | same | `620d891fb53c1c35e9e24080db9091717ded8fef` | BSD-2-Clause |
 
-The reference run used MATLAB 24.2.0.2712019 (R2024b) on Windows 11, on
+Both reference runs used MATLAB 24.2.0.2712019 (R2024b) on Windows 11, on
 2026-12-06.
 
 ## Cases
@@ -58,6 +63,26 @@ and their residuals:
     [V,LAM] = eig(K,'vector');
     R = vecnorm(PY*V-PX*V*diag(LAM))./vecnorm(PX*V);
 
+`run_truncated_reference.m` reads `PX`, `PY` and `W` from `reference_<case>.mat`
+and stores in `truncated_<case>.mat`:
+
+- `rank`: the number of retained directions, which is 5 for `duffing` and
+  `pendulum` and 8 for `gauss_map`;
+- `S`, `V`: all singular values of `sqrt(W) .* PX`, and the `rank` leading right
+  singular vectors;
+- `G`, `A`: the matrices `PXr'*W*PXr` and `PXr'*W*PYr` of the projected
+  dictionary `PXr = PX*V`, `PYr = PY*V`, formed in the script by their
+  definition;
+- `mpK`, `mpV`, `mpLAM`: output of `mpEDMDqr(PXr, PYr, W)`; `mpK_gram`,
+  `mpV_gram`, `mpLAM_gram`: output of `mpEDMD(G, A)`;
+- `matlab_version`.
+
+The ranks sit at gaps of the singular values, which amount to 31, 20 and 1.6
+percent of the largest singular value, so that the retained directions do not
+depend on rounding. The singular values of `pendulum` come in three groups of
+five that agree to about 1e-8, which leaves 5 and 10 as the only ranks at
+which a truncation of that case is well defined.
+
 ## What is compared, and what is not
 
 - `pykoopman.spectral.pseudospectrum` against `KoopPseudoSpecQR`, and
@@ -79,17 +104,41 @@ The reference has no routine and no example for eigenpair residuals with
 non-uniform weights, so that case is not compared with MATLAB. It is covered
 by the unit tests in `test/spectral`.
 
-The `svd_rank` option of `MPEDMD` has no counterpart in `mpEDMDqr`, which
-applies no truncation. With `svd_rank` the regressor projects the dictionary
-onto leading singular directions of the weighted data and then runs the
-routine that is compared here. The dictionaries of the three cases have full
-rank, so keeping all directions (`svd_rank=-1` or `1.0`) only changes the
-basis in which the algorithm works. The tests compare that code path with
-`mpEDMDqr` through the operator on the full dictionary, the eigenvalues and
-the eigenvectors. A truncation to fewer directions is not compared with
-MATLAB. The unit tests in `test/regression/test_mpedmd.py` check it against
-known answers and against `MPEDMD` without `svd_rank` on the projected
-dictionary.
+The `svd_rank` option of `MPEDMD` has no counterpart in the reference
+routines, which apply no truncation. With `svd_rank` the regressor projects
+the dictionary onto leading singular directions of the weighted data and then
+runs the routine that is compared above. Three comparisons cover this code
+path. All of them use quantities that do not depend on the basis that a
+singular value decomposition returns for the retained directions.
+
+- All directions kept (`svd_rank=-1` or `1.0`). The dictionaries of the three
+  cases have full rank, so the projection only changes the basis in which the
+  algorithm works. The operator on the full dictionary, the eigenvalues and
+  the eigenvectors are compared with the output of `mpEDMDqr` in
+  `reference_<case>.mat`.
+- A rank-deficient dictionary (`svd_rank=-1`). The tests append three linear
+  combinations of the dictionary functions, which leaves the span unchanged.
+  The eigenvalues, the eigenvectors and the operator are compared with the
+  same output of `mpEDMDqr`, which belongs to the independent functions.
+- Fewer directions than the rank (`svd_rank=5` or `8`). `MPEDMD` is compared
+  with `truncated_<case>.mat`: the projector onto the retained directions,
+  the operator on the full dictionary, the eigenvalues and the eigenvectors,
+  against both `mpEDMDqr` and `mpEDMD`. On `duffing`, a `Koopman` model with
+  `Polynomial(degree=4)` is compared as well, including its one-step
+  prediction.
+
+The third comparison has limits. Only the two mpEDMD routines are official
+there. The projection in `run_truncated_reference.m` was written for this
+repository after lines 21 to 23 of `mpEDMD_turbulent_flow.m`. Those lines
+treat equally weighted snapshots, and for `duffing`, whose weights are 1/M,
+the script computes what they compute. For `pendulum` and `gauss_map` the
+script scales the rows by `sqrt(W)` before the singular value decomposition,
+as `mpEDMDqr` does before its QR factorization. This use of the weights is
+our choice and is not taken from the reference. An integer is the only form
+of `svd_rank` that is compared with MATLAB. The share of the energy and the
+optimal hard threshold follow pydmd, and the unit tests in
+`test/regression/test_mpedmd.py` cover them, together with known answers for
+dictionaries that are rank deficient on the data.
 
 The port differs from the reference on purpose in these places:
 
@@ -129,6 +178,10 @@ over the three cases:
 | mpEDMD eigenvalues | 9e-15 and 5e-14 for the two routines | 1e-10 and 1e-9 |
 | mpEDMD eigenvectors | 2e-15 and 9e-15 for the two routines, in 1 - overlap | 1e-9 and 1e-8 |
 | mpEDMD with all directions kept (`svd_rank=-1`) against `mpEDMDqr` | 1.1e-13 for the matrix, 5.2e-14 for the eigenvalues, 3.9e-15 in 1 - overlap | 1e-10, 1e-10 and 1e-9 |
+| mpEDMD on a redundant dictionary (`svd_rank=-1`) against `mpEDMDqr` | 6.5e-14 for the matrix, 3.1e-14 for the eigenvalues, 3.6e-15 in 1 - overlap | 1e-10, 1e-10 and 1e-9 |
+| mpEDMD with 5 or 8 directions against `mpEDMDqr` on the projected dictionary | 1.1e-14 for the projector, 1.2e-14 for the matrix, 4.0e-15 for the eigenvalues, 8.9e-16 in 1 - overlap | 1e-10, 1e-10, 1e-10 and 1e-9 |
+| the same against `mpEDMD` | 1.3e-14 for the matrix, 4.4e-15 for the eigenvalues, 1.3e-15 in 1 - overlap | 1e-9, 1e-9 and 1e-8 |
+| `Koopman` model with 5 directions on `duffing` | 1.6e-15 for the matrix, relative, and 7.5e-15 for the predicted state, absolute | 1e-10 |
 | EDMD eigenpair residuals, MATLAB's eigenvectors | 6e-16, relative | 1e-9 |
 | eigenvalues and residuals from a fitted `Koopman` model | 4e-15 and 4e-14, relative | 1e-10 and 1e-9 |
 
@@ -140,9 +193,14 @@ is at rounding level (about 1e-15) in both codes and is compared absolutely.
     python make_inputs.py INPUTS
     matlab -wait -batch "addpath('THIS_FOLDER'); run_reference('REFERENCE', 'INPUTS', 'OUTPUTS')"
 
-`REFERENCE` is a folder that holds the six reference files, `INPUTS` and
-`OUTPUTS` are scratch folders, and `make_inputs.py` needs pykoopman to be
-importable. Copy `OUTPUTS/reference_*.mat` into this folder afterwards.
+`REFERENCE` is a folder that holds the first six files of the table above,
+`INPUTS` and `OUTPUTS` are scratch folders, and `make_inputs.py` needs
+pykoopman to be importable. Copy `OUTPUTS/reference_*.mat` into this folder
+afterwards. The truncated cases read their inputs from those copies:
+
+    matlab -wait -batch "addpath('THIS_FOLDER'); run_truncated_reference('REFERENCE', 'THIS_FOLDER', 'OUTPUTS')"
+
+Copy `OUTPUTS/truncated_*.mat` into this folder afterwards.
 
 [book]: https://github.com/MColbrook/spectralcomputations
 [mp]: https://github.com/MColbrook/Measure-preserving-Extended-Dynamic-Mode-Decomposition

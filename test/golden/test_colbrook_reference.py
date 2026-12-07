@@ -1,9 +1,12 @@
 """Comparison with the MATLAB reference code of M. J. Colbrook.
 
 The files ``colbrook/reference_*.mat`` hold inputs together with the output
-that the official MATLAB routines gave for them; ``colbrook/README.md`` says
-how they were produced. The tests feed the stored inputs to pykoopman and
-compare with the stored MATLAB output, so they need no MATLAB.
+that the official MATLAB routines gave for them. The files
+``colbrook/truncated_*.mat`` hold the output of the official mpEDMD routines
+for the same inputs after the dictionary was projected onto leading singular
+directions of the weighted data. ``colbrook/README.md`` says how the files
+were produced. The tests feed the stored inputs to pykoopman and compare with
+the stored MATLAB output, so they need no MATLAB.
 """
 from __future__ import annotations
 
@@ -38,6 +41,16 @@ def ref(request):
 @pytest.fixture(scope="module")
 def duffing():
     return load("duffing")
+
+
+def load_truncated(name):
+    return scipy.io.loadmat(GOLDEN / f"truncated_{name}.mat", squeeze_me=True)
+
+
+@pytest.fixture(scope="module", params=["duffing", "pendulum", "gauss_map"])
+def truncated(request):
+    """One case: stored inputs, and MATLAB output for the projected dictionary."""
+    return load(request.param), load_truncated(request.param)
 
 
 def weights(ref):
@@ -198,6 +211,29 @@ def test_mpedmd_with_all_directions_matches_mpedmdqr(ref, svd_rank):
     np.testing.assert_allclose(overlap, 1.0, atol=1e-9)
 
 
+def test_redundant_dictionary_reproduces_mpedmdqr(ref):
+    # Appended linear combinations make the dictionary rank deficient and
+    # leave its span unchanged, so svd_rank=-1 must give the eigenpairs and
+    # the operator of the reference for the independent functions.
+    n_functions = ref["PX"].shape[1]
+    combinations = np.random.default_rng(3).standard_normal((n_functions, 3))
+    mix = np.hstack([np.eye(n_functions), combinations])
+    regressor = MPEDMD(svd_rank=-1)
+    regressor.fit(ref["PX"] @ mix, ref["PY"] @ mix, sample_weight=weights(ref))
+
+    ur = regressor.ur
+    assert ur.shape == (n_functions + 3, n_functions)
+    order = matched(regressor.eigenvalues_, ref["mpLAM"])
+    np.testing.assert_allclose(regressor.eigenvalues_[order], ref["mpLAM"], atol=1e-10)
+    # in terms of the independent functions an eigenvector c becomes mix @ c
+    coefficients = mix @ regressor._compute_psi(np.eye(len(ur))).T[:, order]
+    overlap = np.abs(np.sum(coefficients.conj() * (ref["G"] @ ref["mpV"]), axis=0))
+    np.testing.assert_allclose(overlap, 1.0, atol=1e-9)
+    # the operator takes PX @ mix @ c to PX @ mix @ k @ c = PX @ mpK @ mix @ c
+    k = ur.conj() @ regressor.state_matrix_.T @ ur.T
+    assert relative_error(mix @ k, ref["mpK"] @ mix) < 1e-10
+
+
 def test_mpedmd_matches_gram_form(ref):
     regressor = MPEDMD().fit(ref["PX"], ref["PY"], sample_weight=weights(ref))
 
@@ -209,6 +245,68 @@ def test_mpedmd_matches_gram_form(ref):
     coefficients = regressor._compute_psi(np.eye(len(order))).T[:, order]
     overlap = np.abs(np.sum(coefficients.conj() * (ref["G"] @ ref["mpV_gram"]), axis=0))
     np.testing.assert_allclose(overlap, 1.0, atol=1e-8)
+
+
+def test_truncated_reference_files_come_from_matlab_r2024b(truncated):
+    _, want = truncated
+
+    assert str(want["matlab_version"]).startswith("24.2")
+
+
+def test_truncated_reference_keeps_fewer_directions_at_a_clear_gap(truncated):
+    ref, want = truncated
+    rank, basis, singular_values = int(want["rank"]), want["V"], want["S"]
+    n_functions = ref["PX"].shape[1]
+
+    assert rank < n_functions
+    assert basis.shape == (n_functions, rank)
+    # the gap keeps the retained directions from depending on rounding
+    gap = singular_values[rank - 1] - singular_values[rank]
+    assert gap > 1e-2 * singular_values[0]
+    # the truncation is more than a change of basis: the operator differs
+    assert relative_error(basis @ want["mpK"] @ basis.conj().T, ref["mpK"]) > 0.1
+
+
+def test_truncated_reference_projects_onto_weighted_singular_vectors(truncated):
+    ref, want = truncated
+    rank, singular_values = int(want["rank"]), want["S"]
+    sqrt_w = np.sqrt(np.broadcast_to(ref["W"], (ref["PX"].shape[0],)))[:, None]
+
+    # MATLAB decomposed the stored inputs, with their weights
+    np.testing.assert_allclose(
+        np.linalg.svd(sqrt_w * ref["PX"], compute_uv=False),
+        singular_values,
+        rtol=1e-12,
+    )
+    # so the projected dictionary is orthogonal in the inner product of the data
+    assert relative_error(want["G"], np.diag(singular_values[:rank] ** 2)) < 1e-12
+
+
+@pytest.mark.parametrize(
+    "routine, tolerance, overlap_tolerance",
+    [("mpEDMDqr", 1e-10, 1e-9), ("mpEDMD", 1e-9, 1e-8)],
+)
+def test_truncated_mpedmd_matches_matlab_on_the_projected_dictionary(
+    truncated, routine, tolerance, overlap_tolerance
+):
+    ref, want = truncated
+    suffix = "" if routine == "mpEDMDqr" else "_gram"
+    want_k, want_lam, want_v = (want[key + suffix] for key in ("mpK", "mpLAM", "mpV"))
+    regressor = MPEDMD(svd_rank=int(want["rank"]))
+    regressor.fit(ref["PX"], ref["PY"], sample_weight=weights(ref))
+
+    ur, basis = regressor.ur, want["V"]
+    # the same directions are retained
+    assert relative_error(ur.conj() @ ur.T, basis @ basis.conj().T) < 1e-10
+    # the same operator on the dictionary
+    k = ur.conj() @ regressor.state_matrix_.T @ ur.T
+    assert relative_error(k, basis @ want_k @ basis.conj().T) < tolerance
+    order = matched(regressor.eigenvalues_, want_lam)
+    np.testing.assert_allclose(regressor.eigenvalues_[order], want_lam, atol=tolerance)
+    # matched eigenvectors agree up to a factor of modulus one
+    coefficients = regressor._compute_psi(np.eye(len(ur))).T[:, order]
+    overlap = np.abs(np.sum(coefficients.conj() * (ref["G"] @ basis @ want_v), axis=0))
+    np.testing.assert_allclose(overlap, 1.0, atol=overlap_tolerance)
 
 
 def test_eigenpair_residuals_match_official_inline_lines(duffing):
@@ -244,3 +342,22 @@ def test_mpedmd_model_reproduces_matlab_operator(duffing):
     model.fit(duffing["X"], duffing["Y"])
 
     assert relative_error(model.A.T, duffing["mpK"]) < 1e-10
+
+
+def test_truncated_mpedmd_model_reproduces_matlab_operator(duffing):
+    want = load_truncated("duffing")
+    model = pk.Koopman(
+        observables=pk.observables.Polynomial(degree=4),
+        regressor=MPEDMD(svd_rank=int(want["rank"])),
+    )
+    model.fit(duffing["X"], duffing["Y"])
+
+    ur, basis = model.ur, want["V"]
+    k = basis @ want["mpK"] @ basis.conj().T
+    assert relative_error(ur.conj() @ model.A.T @ ur.T, k) < 1e-10
+    # one step of the model is the MATLAB operator applied to the dictionary
+    np.testing.assert_allclose(
+        model.predict(duffing["X"]),
+        model.observables.inverse(duffing["PX"] @ k),
+        atol=1e-10,
+    )
