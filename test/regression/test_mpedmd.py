@@ -1,6 +1,9 @@
 """Tests for the measure-preserving EDMD regressor."""
 from __future__ import annotations
 
+import copy
+import os
+import pickle
 import warnings
 
 import numpy as np
@@ -390,12 +393,33 @@ def test_negative_sample_weight_is_rejected():
 @pytest.mark.parametrize(
     "x, y, message",
     [
-        (np.ones(5), None, "2-D"),
+        (np.ones(5), None, "x must be a 2-D array"),
+        (np.ones((4, 3, 2)), None, "x must be a 2-D array"),
+        (np.ones((6, 2)), np.ones(6), "psi_x and psi_y must be 2-D arrays"),
         (np.ones((6, 2)), np.ones((5, 2)), "same shape"),
         (np.ones((1, 2)), None, "at least one snapshot pair"),
         (np.array([[1.0, np.inf], [0.0, 1.0], [1.0, 2.0]]), None, "finite"),
+        (
+            np.array([["a", "b"], ["c", "d"], ["e", "f"]]),
+            None,
+            "real or complex numbers",
+        ),
+        (
+            np.array([[1.0, None], [0.0, 1.0], [1.0, 2.0]], dtype=object),
+            None,
+            "real or complex numbers",
+        ),
     ],
-    ids=["one-dimensional", "y-of-other-shape", "single-sample", "infinite-entry"],
+    ids=[
+        "one-dimensional",
+        "three-dimensional",
+        "one-dimensional-y",
+        "y-of-other-shape",
+        "single-sample",
+        "infinite-entry",
+        "strings",
+        "missing-entry",
+    ],
 )
 def test_bad_data_is_rejected(x, y, message):
     with pytest.raises(ValueError, match=message):
@@ -787,10 +811,11 @@ def test_real_data_gives_real_truncated_operator_and_prediction():
 
 @pytest.mark.parametrize(
     "svd_rank",
-    [-2, 2.5, 5.0, -0.5, float("nan"), float("inf"), "full", True, 1j, [3]],
+    [-2, 2.5, 1.5, 5.0, -0.5, float("nan"), float("inf"), "full", True, 1j, [3]],
     ids=[
         "minus-two",
         "two-and-a-half",
+        "one-and-a-half",
         "five-as-a-float",
         "negative-share",
         "nan",
@@ -919,3 +944,510 @@ def test_truncation_works_in_koopman_pipeline_on_snapshot_pairs():
     np.testing.assert_allclose(
         model.predict(x), model.observables.inverse(lifted_step), atol=1e-12
     )
+
+
+@pytest.mark.parametrize("svd_rank", [1, np.int64(1)], ids=["int", "numpy-int64"])
+def test_svd_rank_one_keeps_the_leading_direction(svd_rank):
+    # The integer 1 is a number of directions, unlike the float 1.0, which
+    # keeps all. The largest amplitude, 8, belongs to mode 2, so the retained
+    # function is psi @ q[:, 2], eight times mode 2, which the rotation
+    # multiplies by spectrum[2].
+    psi_x, psi_y, q, spectrum = fourier_pairs_with_known_singular_values()
+
+    regressor = MPEDMD(svd_rank=svd_rank).fit(psi_x, psi_y)
+
+    assert regressor.ur.shape == (10, 1)
+    want = spectrum[2] * np.outer(q[:, 2], q[:, 2].conj())
+    np.testing.assert_allclose(lifted_operator(regressor), want, atol=1e-10)
+    np.testing.assert_allclose(regressor.eigenvalues_, spectrum[2:3], atol=1e-10)
+
+
+@pytest.mark.parametrize(
+    "svd_rank, kept",
+    [(3, 3), (0.9, 3), (0, 2)],
+    ids=["three-directions", "share-of-the-energy", "hard-threshold"],
+)
+def test_directions_removed_on_purpose_are_not_reported_as_lost(svd_rank, kept):
+    # The six functions are independent on the data, so fit would warn about
+    # lost functions if it counted the directions that svd_rank leaves out
+    # among those that the rank threshold removes. The singular values of the
+    # weighted data are 5.7, 3.6, 2.1, 1.3, 0.81 and 0.38. The shares of the
+    # energy after two and three directions are 0.87 and 0.95, and the optimal
+    # hard threshold, 2.8, lies between the second and the third. The kept
+    # directions are well conditioned, so no warning is expected at all.
+    psi_x, psi_y, _ = scaled_complex_pairs()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        regressor = MPEDMD(svd_rank=svd_rank).fit(psi_x, psi_y)
+
+    assert regressor.ur.shape == (6, kept)
+
+
+def test_rounding_errors_above_a_millionth_of_a_direction_are_reported():
+    # The weakest mode is chosen so that rounding errors, about eps times the
+    # largest singular value 8, are 6e-6 of it. That is six times the share
+    # of 1e-6 at which fit warns, and fit would stay silent if that share were
+    # ten times larger. The mode lies far above the rank threshold of about
+    # 6e-14 and is kept. svd_rank=7 keeps the seven modes, so that the three
+    # directions at rounding level do not meet the rank threshold.
+    amplitudes = AMPLITUDES.copy()
+    amplitudes[6] = 8 * np.finfo(float).eps / 6e-6
+    psi_x, psi_y, _, _ = fourier_pairs_with_known_singular_values(amplitudes)
+
+    with pytest.warns(UserWarning, match="span a factor"):
+        regressor = MPEDMD(svd_rank=7).fit(psi_x, psi_y)
+
+    assert regressor.ur.shape == (10, 7)
+
+
+def test_rounding_errors_below_a_millionth_of_a_direction_are_not_reported():
+    # The weakest mode is chosen so that rounding errors, about eps times the
+    # largest singular value 8, are 1.5e-7 of it, more than six times below
+    # the share of 1e-6 at which fit warns.
+    amplitudes = AMPLITUDES.copy()
+    amplitudes[6] = 8 * np.finfo(float).eps / 1.5e-7
+    psi_x, psi_y, _, _ = fourier_pairs_with_known_singular_values(amplitudes)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        regressor = MPEDMD(svd_rank=7).fit(psi_x, psi_y)
+
+    assert regressor.ur.shape == (10, 7)
+
+
+def test_numerical_rank_warning_points_at_the_code_that_calls_fit():
+    # The five functions have rank 5 on the data, below svd_rank=6. The
+    # warning should be attributed to this file, which calls fit, and not to
+    # the module of MPEDMD or to pytest. Only the file names are compared,
+    # because pytest may run a cached copy of this module whose code still
+    # carries the path of an earlier checkout.
+    psi_x, psi_y, _ = dissipative_pairs()
+
+    with pytest.warns(UserWarning, match="numerical rank 5") as caught:
+        MPEDMD(svd_rank=6).fit(psi_x, psi_y)
+
+    [warning] = [item for item in caught if "numerical rank" in str(item.message)]
+    assert os.path.basename(warning.filename) == os.path.basename(__file__)
+
+
+def test_size_warning_points_at_the_code_that_calls_fit():
+    # The third function is independent of the others but 1e-18 times their
+    # size, so that it is lost and fit warns. The warning should be attributed
+    # to this file, which calls fit, and not to the module of MPEDMD or to
+    # pytest. Only the file names are compared, because a cached copy of this
+    # module may still carry the path of an earlier checkout.
+    psi_x, psi_y, _ = dissipative_pairs()
+    scale = np.array([1.0, 1.0, 1e-18, 1.0, 1.0])
+
+    with pytest.warns(UserWarning, match="linearly independent") as caught:
+        MPEDMD(svd_rank=-1).fit(psi_x * scale, psi_y * scale)
+
+    [warning] = [item for item in caught if "linearly independent" in str(item.message)]
+    assert os.path.basename(warning.filename) == os.path.basename(__file__)
+
+
+@pytest.mark.parametrize("svd_rank, rank", [(None, 5), (3, 3)])
+def test_compute_phi_takes_a_vector_as_one_column(svd_rank, rank):
+    # As in the other regressors, a 1-D array is a single column.
+    psi_x, psi_y, _ = dissipative_pairs()
+    regressor = MPEDMD(svd_rank=svd_rank).fit(psi_x, psi_y)
+    vector = psi_x[7]
+
+    phi = regressor._compute_phi(vector)
+
+    assert phi.shape == (rank, 1)
+    np.testing.assert_allclose(
+        phi, regressor._compute_phi(vector[:, None]), rtol=0, atol=1e-12
+    )
+
+
+@pytest.mark.parametrize("svd_rank, rank", [(None, 5), (3, 3)])
+def test_compute_psi_takes_a_vector_as_one_column(svd_rank, rank):
+    # As in the other regressors, a 1-D array is a single column.
+    psi_x, psi_y, _ = dissipative_pairs()
+    regressor = MPEDMD(svd_rank=svd_rank).fit(psi_x, psi_y)
+    vector = psi_x[7]
+
+    psi = regressor._compute_psi(vector)
+
+    assert psi.shape == (rank, 1)
+    np.testing.assert_allclose(
+        psi, regressor._compute_psi(vector[:, None]), rtol=0, atol=1e-12
+    )
+
+
+def test_dictionary_of_one_function_is_accepted():
+    # The Fourier mode exp(2 i theta) is an eigenfunction of the rotation, so
+    # the 1 x 1 matrix is its eigenvalue exp(2 i alpha).
+    f_x, f_y, spectrum = fourier_pairs()
+
+    regressor = MPEDMD().fit(f_x[:, 5:6], f_y[:, 5:6])
+
+    np.testing.assert_allclose(
+        regressor.state_matrix_, [[spectrum[5]]], rtol=0, atol=1e-12
+    )
+
+
+def test_one_pair_of_one_function_gives_the_closest_number_of_modulus_one():
+    # mpEDMD minimizes |2 k + 3| over all k of modulus one, which gives k = -1.
+    regressor = MPEDMD().fit([[2.0]], [[-3.0]])
+
+    np.testing.assert_allclose(regressor.state_matrix_, [[-1.0]], rtol=0, atol=1e-14)
+
+
+def test_as_many_pairs_as_functions_are_accepted():
+    # Seven Fourier modes are orthonormal on seven equispaced points, so the
+    # square data still determine the diagonal matrix of the rotation.
+    psi_x, psi_y, spectrum = fourier_pairs(m=7)
+
+    regressor = MPEDMD().fit(psi_x, psi_y)
+
+    np.testing.assert_allclose(
+        row_operator(regressor), np.diag(spectrum), rtol=0, atol=1e-12
+    )
+
+
+def test_dictionary_that_vanishes_on_the_data_has_rank_zero():
+    # all columns of the triangular factor are zero, so none counts
+    with pytest.raises(ValueError, match="rank 0"):
+        MPEDMD().fit(np.zeros((6, 3)), np.ones((6, 3)))
+
+
+def test_sample_weight_that_is_not_a_number_is_rejected():
+    psi_x, psi_y, _ = dissipative_pairs()
+
+    with pytest.raises(ValueError, match="weights must be real numbers"):
+        MPEDMD().fit(psi_x, psi_y, sample_weight="uniform")
+
+
+def circle_data_with_a_nearly_repeated_function(n_pairs=60000, noise=1.3e-13):
+    """Values of cos, sin and a noisy copy of cos, before and after a rotation.
+
+    The points are equispaced on the circle, and the rotation is by 0.7. Once
+    the three columns are scaled to unit norm, the smallest singular value of
+    the data is about 0.7 * noise times the largest.
+    """
+    rng = np.random.default_rng(21)
+    theta = 2 * np.pi * np.arange(n_pairs) / n_pairs
+
+    def dictionary(angles):
+        noisy = np.cos(angles) + noise * rng.standard_normal(n_pairs)
+        return np.column_stack([np.cos(angles), np.sin(angles), noisy])
+
+    return dictionary(theta), dictionary(theta + 0.7)
+
+
+def test_rank_threshold_grows_with_the_number_of_pairs():
+    # Once the columns are scaled to unit norm, a singular value counts as zero
+    # below max(n_pairs, n_functions) * eps times the largest. The smallest is
+    # about 9e-14 times the largest, far below 60000 * eps = 1.3e-11 but far
+    # above 3 * eps = 6.7e-16, the threshold for three functions alone.
+    psi_x, psi_y = circle_data_with_a_nearly_repeated_function()
+
+    with pytest.raises(ValueError, match="rank 2"):
+        MPEDMD().fit(psi_x, psi_y)
+
+
+def test_svd_rank_minus_one_drops_a_direction_below_the_threshold_of_many_pairs():
+    # The projection drops singular values below max(n_pairs, n_functions) *
+    # eps times the largest, so the noisy copy of cos adds no direction. The
+    # two directions that remain are well conditioned and give the rotation.
+    psi_x, psi_y = circle_data_with_a_nearly_repeated_function()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        regressor = MPEDMD(svd_rank=-1).fit(psi_x, psi_y)
+
+    assert regressor.ur.shape == (3, 2)
+    assert spectrum_distance(regressor.eigenvalues_, np.exp([0.7j, -0.7j])) < 1e-10
+
+
+def test_thresholds_of_few_pairs_keep_the_nearly_repeated_function():
+    # With 60 pairs the thresholds are 60 * eps = 1.3e-14, below the 9e-14 of
+    # the data, so the noisy copy of cos counts as a direction of its own. Its
+    # small singular value makes the projected fit warn about rounding.
+    psi_x, psi_y = circle_data_with_a_nearly_repeated_function(n_pairs=60)
+
+    MPEDMD().fit(psi_x, psi_y)
+    with pytest.warns(UserWarning, match="span a factor"):
+        regressor = MPEDMD(svd_rank=-1).fit(psi_x, psi_y)
+
+    assert regressor.ur.shape == (3, 3)
+
+
+def rotation_trajectory_that_does_not_close(n_steps, theta=0.3):
+    """Trajectory of a rotation by an angle that is not a rational multiple of 2 pi.
+
+    Such a trajectory never closes. The states are computed from their angles
+    and not by repeated rotation, so that they stay on the circle up to
+    rounding however long the trajectory is. The start is that of
+    rotation_trajectory. Returns the trajectory and the angle.
+    """
+    angles = np.arctan2(0.5, 1.0) + theta * np.arange(n_steps + 1)
+    radius = np.hypot(1.0, 0.5)
+    return radius * np.column_stack([np.cos(angles), np.sin(angles)]), theta
+
+
+def largest_one_step_error(model, traj):
+    """Largest error of a state component over one step along a trajectory."""
+    return np.abs(model.predict(traj[:-1]) - traj[1:]).max()
+
+
+def pure_tone_over_whole_periods(n_periods=8, n_delays=4, steps_per_period=20):
+    """Samples of sin(theta t) for time delays, as a column, and theta.
+
+    The delays consume the first n_delays samples, and the snapshot pairs that
+    remain cover whole periods. The samples are computed from the phase within
+    a period, so that they repeat exactly, with the rounding errors of a single
+    period.
+    """
+    theta = 2 * np.pi / steps_per_period
+    phase = np.arange(n_periods * steps_per_period + n_delays + 1) % steps_per_period
+    return np.sin(theta * phase)[:, None], theta
+
+
+def restored_from_pickle(obj):
+    return pickle.loads(pickle.dumps(obj))
+
+
+@pytest.mark.parametrize("n_steps", [60, 960, 3840])
+def test_error_on_a_trajectory_that_does_not_close_falls_like_one_over_m(n_steps):
+    # mpEDMD is unitary for the measure of the data. A rotation by 0.3 rad per
+    # step never closes, and the measure of its trajectory differs from an
+    # invariant one by its two ends, by an amount of order 1/M. Unlike EDMD on
+    # the same data, mpEDMD keeps the operator unitary for a measure that is
+    # not invariant, so that the error does not vanish. Measured: the largest
+    # error times M is 3.8, 4.1 and 4.0.
+    traj, _ = rotation_trajectory_that_does_not_close(n_steps)
+    model = pk.Koopman(
+        observables=pk.observables.Polynomial(degree=3), regressor=MPEDMD(svd_rank=-1)
+    )
+
+    model.fit(traj)
+
+    assert model.A.shape == (7, 7)
+    assert 1 < largest_one_step_error(model, traj) * n_steps < 20
+
+
+@pytest.mark.parametrize("n_steps", [60, 960, 3840])
+def test_edmd_is_exact_on_a_trajectory_that_does_not_close(n_steps):
+    # The polynomials of degree three on the circle span a space of dimension
+    # seven that the rotation maps into itself, so that EDMD on these seven
+    # directions is exact for any measure of the data.
+    traj, _ = rotation_trajectory_that_does_not_close(n_steps)
+    model = pk.Koopman(
+        observables=pk.observables.Polynomial(degree=3), regressor=EDMD(svd_rank=7)
+    )
+
+    model.fit(traj)
+
+    np.testing.assert_allclose(model.predict(traj[:-1]), traj[1:], atol=1e-10)
+
+
+@pytest.mark.parametrize("n_steps", [60, 960, 3840])
+def test_eigenvalues_on_a_trajectory_that_does_not_close_approach_the_rotation(n_steps):
+    # Compared as sets with exp(i k theta), k = -3, ..., 3. Measured: the
+    # distance times M squared is 4.6, 3.8 and 4.7, so that the eigenvalues
+    # approach those of the rotation faster than the error of one step falls.
+    traj, theta = rotation_trajectory_that_does_not_close(n_steps)
+    model = pk.Koopman(
+        observables=pk.observables.Polynomial(degree=3), regressor=MPEDMD(svd_rank=-1)
+    )
+
+    model.fit(traj)
+
+    assert model.A.shape == (7, 7)
+    spectrum = np.exp(1j * theta * np.arange(-3, 4))
+    assert spectrum_distance(model.lamda_array, spectrum) * n_steps**2 < 50
+
+
+def test_modes_and_measurement_matrix_reconstruct_the_state_on_the_circle():
+    # The retained directions span the polynomials of degree at most three on
+    # the circle, among them the state, so that the eigenfunctions and the
+    # retained coordinates both determine the state there, also at points that
+    # are not in the data.
+    traj, _, _ = rotation_trajectory()
+    angles = np.random.default_rng(0).uniform(0, 2 * np.pi, 5)
+    new = np.hypot(1.0, 0.5) * np.column_stack([np.cos(angles), np.sin(angles)])
+    states = np.vstack([traj, new]).T
+    model = pk.Koopman(
+        observables=pk.observables.Polynomial(degree=3), regressor=MPEDMD(svd_rank=-1)
+    )
+
+    model.fit(traj)
+
+    # W @ psi is complex, and the comparison includes its imaginary part
+    np.testing.assert_allclose(model.W @ model.psi(states), states, atol=1e-10)
+    np.testing.assert_allclose(model.C @ model.phi(states), states, atol=1e-10)
+
+
+def test_modes_reconstruct_the_state_for_an_independent_dictionary_without_svd_rank():
+    # Without svd_rank the coefficients of the eigenfunctions are the inverse
+    # of the eigenvectors, so that the modes recover the state at any point.
+    _, a, _ = rotation_trajectory()
+    rng = np.random.default_rng(4)
+    x = rng.uniform(-1, 1, (60, 2))
+    states = np.vstack([x, rng.uniform(-1, 1, (5, 2))]).T
+    model = pk.Koopman(
+        observables=pk.observables.Polynomial(degree=2), regressor=MPEDMD()
+    )
+
+    model.fit(x, x @ a.T)
+
+    np.testing.assert_allclose(model.W @ model.psi(states), states, atol=1e-10)
+    np.testing.assert_allclose(model.C @ model.phi(states), states, atol=1e-10)
+
+
+def test_time_delays_of_a_pure_tone_give_its_frequency_with_svd_rank():
+    # Five delay coordinates of sin(theta t) span only sin(theta t) and
+    # cos(theta t). The snapshot pairs cover whole periods, so that their
+    # measure is invariant and mpEDMD reproduces the tone exactly.
+    signal, theta = pure_tone_over_whole_periods(n_delays=4)
+    model = pk.Koopman(
+        observables=pk.observables.TimeDelay(delay=1, n_delays=4),
+        regressor=MPEDMD(svd_rank=-1),
+    )
+
+    model.fit(signal)
+
+    assert model.A.shape == (2, 2)
+    spectrum = np.exp([1j * theta, -1j * theta])
+    assert spectrum_distance(model.lamda_array, spectrum) < 1e-10
+    # with four delays the first prediction is that of signal[5]
+    np.testing.assert_allclose(model.predict(signal[:-1]), signal[5:], atol=1e-10)
+
+
+def test_time_delays_of_a_pure_tone_give_the_rank_error_naming_svd_rank():
+    # The five delay coordinates of a tone span only two directions.
+    signal, _ = pure_tone_over_whole_periods()
+    model = pk.Koopman(
+        observables=pk.observables.TimeDelay(delay=1, n_delays=4), regressor=MPEDMD()
+    )
+
+    with pytest.raises(ValueError, match="rank 2 on the data.*svd_rank"):
+        model.fit(signal)
+
+
+@pytest.mark.parametrize(
+    "observables",
+    [
+        pk.observables.RadialBasisFunction(
+            n_centers=3, centers=np.array([[0.5, -0.5, 0.0], [0.0, 0.5, -0.5]])
+        ),
+        pk.observables.RandomFourierFeatures(gamma=0.5, D=2, random_state=1),
+    ],
+    ids=["radial-basis-functions", "random-fourier-features"],
+)
+def test_radial_basis_and_random_fourier_observables_predict_the_rotation(observables):
+    # The state functions span a space that the rotation maps into itself, and
+    # over full periods the measure of the data is invariant. mpEDMD then keeps
+    # the rotation on that space, so that the predicted state is exact,
+    # although the whole dictionary does not span an invariant space.
+    traj, _, _ = rotation_trajectory()
+    model = pk.Koopman(observables=observables, regressor=MPEDMD())
+
+    model.fit(traj)
+
+    np.testing.assert_allclose(np.abs(model.lamda_array), 1.0, atol=1e-12)
+    prediction = model.predict(traj[:-1])
+    assert prediction.shape == (40, 2)
+    np.testing.assert_allclose(prediction, traj[1:], atol=1e-10)
+
+
+@pytest.mark.parametrize("svd_rank", [None, 3])
+@pytest.mark.parametrize(
+    "copier", [copy.deepcopy, restored_from_pickle], ids=["deepcopy", "pickle"]
+)
+def test_copied_mpedmd_gives_identical_attributes_and_predictions(copier, svd_rank):
+    # A copy holds the same arrays, so that it computes the same values. Values
+    # that are computed again are compared up to rounding, because a BLAS may
+    # round differently for arrays at other addresses.
+    psi_x, psi_y, w = dissipative_pairs()
+    regressor = MPEDMD(svd_rank=svd_rank).fit(psi_x, psi_y, sample_weight=w)
+
+    copied = copier(regressor)
+
+    names = ["coef_", "state_matrix_", "eigenvalues_", "eigenvectors_", "ur"]
+    for name in names + ["unnormalized_modes", "n_samples_", "n_input_features_"]:
+        np.testing.assert_array_equal(getattr(copied, name), getattr(regressor, name))
+    for method in ("predict", "_compute_psi", "_compute_phi"):
+        data = psi_x if method == "predict" else psi_x.T
+        np.testing.assert_allclose(
+            getattr(copied, method)(data),
+            getattr(regressor, method)(data),
+            rtol=1e-12,
+            atol=1e-12,
+        )
+
+
+@pytest.mark.parametrize(
+    "copier", [copy.deepcopy, restored_from_pickle], ids=["deepcopy", "pickle"]
+)
+def test_copied_koopman_model_gives_identical_results(copier):
+    # A copy holds the same arrays, so that it computes the same values. Values
+    # that are computed again are compared up to rounding, because a BLAS may
+    # round differently for arrays at other addresses.
+    traj, _, _ = rotation_trajectory()
+    model = pk.Koopman(
+        observables=pk.observables.Polynomial(degree=3), regressor=MPEDMD(svd_rank=-1)
+    ).fit(traj)
+
+    copied = copier(model)
+
+    for name in ("A", "ur", "lamda_array"):
+        np.testing.assert_array_equal(getattr(copied, name), getattr(model, name))
+    computed = [
+        (copied.C, model.C),
+        (copied.W, model.W),
+        (copied.predict(traj), model.predict(traj)),
+        (copied.psi(traj.T), model.psi(traj.T)),
+        (copied.phi(traj.T), model.phi(traj.T)),
+        (copied.simulate(traj[0], n_steps=5), model.simulate(traj[0], n_steps=5)),
+    ]
+    for got, want in computed:
+        np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("model_class", [pk.Koopman, pk.KoopmanContinuous])
+def test_continuous_time_eigenvalues_are_plus_and_minus_i_theta_over_dt(model_class):
+    # The discrete eigenvalues have modulus one, so that their logarithms have
+    # no real part. KoopmanContinuous fits as Koopman does.
+    traj, _, theta = rotation_trajectory()
+    model = model_class(regressor=MPEDMD())
+
+    model.fit(traj, dt=0.05)
+
+    eigenvalues = model.continuous_lamda_array
+    assert spectrum_distance(eigenvalues, np.array([1j, -1j]) * theta / 0.05) < 1e-8
+    np.testing.assert_allclose(eigenvalues.real, 0.0, atol=1e-10)
+
+
+def test_continuous_time_eigenvalues_with_polynomials_are_i_k_theta_over_dt():
+    # 3 theta is below pi, so that the logarithm of exp(i k theta) is i k theta
+    traj, _, theta = rotation_trajectory()
+    model = pk.Koopman(
+        observables=pk.observables.Polynomial(degree=3), regressor=MPEDMD(svd_rank=-1)
+    )
+
+    model.fit(traj, dt=0.05)
+
+    eigenvalues = model.continuous_lamda_array
+    assert eigenvalues.shape == (7,)
+    want = 1j * theta * np.arange(-3, 4) / 0.05
+    assert spectrum_distance(eigenvalues, want) < 1e-8
+    np.testing.assert_allclose(eigenvalues.real, 0.0, atol=1e-10)
+
+
+def test_continuous_time_eigenvalues_of_a_contracting_spiral_are_imaginary():
+    # EDMD would return 0.9 times the rotation, whose continuous-time
+    # eigenvalues have the real part log(0.9) / dt. mpEDMD replaces it by a
+    # matrix that is unitary in the inner product of the data, so that its
+    # eigenvalues have modulus one.
+    traj, _, _ = rotation_trajectory()
+    spiral = 0.9 ** np.arange(len(traj))[:, None] * traj
+    model = pk.Koopman(regressor=MPEDMD())
+
+    model.fit(spiral, dt=0.05)
+
+    np.testing.assert_allclose(model.continuous_lamda_array.real, 0.0, atol=1e-10)

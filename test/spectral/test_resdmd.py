@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pathlib
+import warnings
 
 import numpy as np
 import pykoopman as pk
@@ -327,6 +328,8 @@ def test_fewer_pairs_than_functions_are_rejected():
         lambda m: np.ones((m, 1)),
         lambda m: -1.0,
         lambda m: np.inf,
+        lambda m: "uniform",
+        lambda m: [1j] * m,
     ],
     ids=[
         "wrong-length",
@@ -336,6 +339,8 @@ def test_fewer_pairs_than_functions_are_rejected():
         "two-dimensional",
         "negative-scalar",
         "infinite-scalar",
+        "text",
+        "complex-numbers",
     ],
 )
 def test_bad_weights_are_rejected(make_weights):
@@ -360,6 +365,8 @@ def test_bad_shapes_are_rejected():
         eigenpair_residuals(psi_x, psi_y, lam[:2], coef, w)
     with pytest.raises(ValueError, match="square"):
         pseudospectrum_from_matrices(g_mat[:, :4], a_mat, l_mat, [0.5])
+    with pytest.raises(ValueError, match="square matrices of the same size"):
+        pseudospectrum_from_matrices(g_mat[:, :4], a_mat[:, :4], l_mat[:, :4], [0.5])
 
 
 def test_non_finite_data_is_rejected():
@@ -426,6 +433,47 @@ def test_matrix_form_rejects_a_singular_gram_matrix():
         pseudospectrum_from_matrices(*matrices, [0.5])
 
 
+def gram_matrix_with_nearly_parallel_functions(d, n_parallel=12, n_functions=24):
+    """Unit-diagonal G in which the first n_parallel functions are parallel up to d.
+
+    Its eigenvalues are d, n_parallel - 1 times, n_parallel - (n_parallel - 1) d,
+    and 1.
+    """
+    g_mat = np.eye(n_functions)
+    g_mat[:n_parallel, :n_parallel] = 1.0 - d
+    np.fill_diagonal(g_mat, 1.0)
+    return g_mat
+
+
+def test_matrix_form_rejects_a_gram_matrix_singular_to_n_eps_times_its_norm():
+    # G counts as singular when its smallest eigenvalue d is at most n eps times
+    # its largest, here 24 eps times about 12, which is three times d = 96 eps.
+    # A threshold of 24 eps alone, or 24 eps divided by the largest eigenvalue,
+    # would accept G.
+    g_mat = gram_matrix_with_nearly_parallel_functions(96 * np.finfo(float).eps)
+
+    with pytest.raises(ValueError, match="numerically singular"):
+        pseudospectrum_from_matrices(g_mat, g_mat, g_mat, [0.5])
+
+
+def test_matrix_form_accepts_a_gram_matrix_above_the_singularity_threshold():
+    # d = 1152 eps lies four times above the threshold of about 288 eps
+    g_mat = gram_matrix_with_nearly_parallel_functions(1152 * np.finfo(float).eps)
+
+    res = pseudospectrum_from_matrices(g_mat, g_mat, g_mat, [0.5])
+
+    assert np.isfinite(res).all()
+
+
+def test_singular_gram_matrix_message_gives_the_eigenvalues_after_scaling():
+    # Two equal functions of norm 3. Scaled to a unit diagonal, G has the
+    # eigenvalues 0 and 2, and the message reports these.
+    g_mat = np.full((2, 2), 9.0)
+
+    with pytest.raises(ValueError, match=r"to 2\. "):
+        pseudospectrum_from_matrices(g_mat, g_mat, g_mat, [0.5])
+
+
 @pytest.mark.parametrize(
     "gram", [np.zeros((3, 3)), -np.eye(3)], ids=["zero", "negative"]
 )
@@ -475,3 +523,193 @@ def test_matrix_form_regularization_follows_the_reference():
     np.testing.assert_allclose(res, want, rtol=1e-10)
     default = pseudospectrum_from_matrices(g_mat, a_mat, l_mat, z)
     assert np.max(np.abs(res - default)) > 1e-4
+
+
+@pytest.mark.parametrize("flat", [0, 1], ids=["psi_x", "psi_y"])
+def test_one_dimensional_data_next_to_two_dimensional_data_are_rejected(flat):
+    # the message is about the dimensions, not about shapes that differ
+    data = list(random_complex_data()[:2])
+    data[flat] = data[flat][:, 0]
+
+    with pytest.raises(ValueError, match="must be 2-D arrays"):
+        galerkin_matrices(*data)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        np.array([["a", "b"], ["c", "d"]]),
+        np.array([[1.0, None], [0.0, 1.0]], dtype=object),
+        np.array([["2020-01-01", "2020-01-02"], ["2020-01-03", "2020-01-04"]], "M8[D]"),
+    ],
+    ids=["strings", "missing-entry", "dates"],
+)
+def test_data_that_are_not_numbers_are_rejected(values):
+    # numpy promotes strings to text and keeps None in an array of objects,
+    # while dates have no common type with floats at all. All three give the
+    # same message.
+    with pytest.raises(ValueError, match="real or complex numbers"):
+        galerkin_matrices(values, values)
+
+
+def test_as_many_pairs_as_functions_are_accepted():
+    # Seven Fourier modes are orthonormal on seven equispaced points, so the
+    # residual at z is still the distance to the spectrum.
+    psi_x, psi_y, spectrum, _ = circle_rotation_data(True, m=7)
+    z = np.array([0.3 + 0.2j, -1.1, 0.5j, 1.4 - 0.3j])
+    want = np.min(np.abs(z[:, None] - spectrum[None, :]), axis=1)
+
+    res = pseudospectrum(psi_x, psi_y, z)
+
+    np.testing.assert_allclose(res, want, rtol=1e-10)
+
+
+def test_dictionary_that_vanishes_on_the_data_has_rank_zero():
+    # all columns of the triangular factor are zero, so none counts
+    with pytest.raises(ValueError, match="rank 0"):
+        pseudospectrum(np.zeros((6, 3)), np.ones((6, 3)), [0.5])
+
+
+def circle_data_with_a_nearly_repeated_function(n_pairs=60000, noise=1.3e-13):
+    """Values of cos, sin and a noisy copy of cos, before and after a rotation.
+
+    The points are equispaced on the circle, and the rotation is by 0.7. Once
+    the three columns are scaled to unit norm, the smallest singular value of
+    the data is about 0.7 * noise times the largest.
+    """
+    rng = np.random.default_rng(21)
+    theta = 2 * np.pi * np.arange(n_pairs) / n_pairs
+
+    def dictionary(angles):
+        noisy = np.cos(angles) + noise * rng.standard_normal(n_pairs)
+        return np.column_stack([np.cos(angles), np.sin(angles), noisy])
+
+    return dictionary(theta), dictionary(theta + 0.7)
+
+
+def test_rank_threshold_grows_with_the_number_of_pairs():
+    # Once the columns are scaled to unit norm, a singular value counts as zero
+    # below max(n_pairs, n_functions) * eps times the largest. The smallest is
+    # about 9e-14 times the largest, far below 60000 * eps = 1.3e-11 but far
+    # above 3 * eps = 6.7e-16, the threshold for three functions alone.
+    psi_x, psi_y = circle_data_with_a_nearly_repeated_function()
+
+    with pytest.raises(ValueError, match="rank 2"):
+        pseudospectrum(psi_x, psi_y, [0.5])
+
+
+def test_rank_threshold_of_few_pairs_keeps_the_nearly_repeated_function():
+    # with 60 pairs the threshold is 60 * eps = 1.3e-14, below the 9e-14 of the data
+    psi_x, psi_y = circle_data_with_a_nearly_repeated_function(n_pairs=60)
+
+    res = pseudospectrum(psi_x, psi_y, [0.5])
+
+    assert np.all(np.isfinite(res))
+
+
+def test_single_dictionary_function_has_known_pseudospectrum():
+    # Column 5 of the Fourier dictionary is exp(2 i theta), which the rotation
+    # multiplies by exp(2 i alpha), so res(z, g) = |exp(2 i alpha) - z| for
+    # every coefficient g.
+    psi_x, psi_y, spectrum, _ = circle_rotation_data(mix=False)
+    one_x, one_y = psi_x[:, 5:6], psi_y[:, 5:6]
+    z = np.array([0.3 + 0.2j, -1.1, 0.5j])
+
+    res = pseudospectrum(one_x, one_y, z)
+    res_vec, coef = pseudospectrum(one_x, one_y, z, return_eigenfunctions=True)
+
+    np.testing.assert_allclose(res, np.abs(spectrum[5] - z), rtol=1e-12)
+    np.testing.assert_allclose(res_vec, res, rtol=1e-12)
+    assert coef.shape == (1, 3)
+
+
+def test_matrix_form_of_a_single_dictionary_function_has_known_pseudospectrum():
+    # Column 5 of the Fourier dictionary, exp(2 i theta), gives G, A and L of
+    # shape (1, 1) and the residual |exp(2 i alpha) - z|. The default
+    # regularization multiplies it by 1 / sqrt(1 + 1e-14), a relative change of
+    # 5e-15.
+    psi_x, psi_y, spectrum, _ = circle_rotation_data(mix=False)
+    matrices = galerkin_matrices(psi_x[:, 5:6], psi_y[:, 5:6])
+    z = np.array([0.3 + 0.2j, -1.1, 0.5j])
+
+    res = pseudospectrum_from_matrices(*matrices, z)
+    res_vec, coef = pseudospectrum_from_matrices(
+        *matrices, z, return_eigenfunctions=True
+    )
+
+    np.testing.assert_allclose(res, np.abs(spectrum[5] - z), rtol=1e-10)
+    np.testing.assert_allclose(res_vec, res, rtol=1e-12)
+    assert coef.shape == (1, 3)
+
+
+def test_negative_smallest_eigenvalue_gives_zero_residual():
+    # Rounding can make the smallest eigenvalue of the shifted matrix slightly
+    # negative near an exact eigenvalue. Here L has the eigenvalue -1e-12, so
+    # the residual at z = 0 must be zero rather than the square root of a
+    # negative number, while at z = 2 the smallest eigenvalue is close to 4.
+    # Neither return mode should emit a warning of any kind.
+    g_mat, a_mat, l_mat = np.eye(2), np.zeros((2, 2)), np.diag([-1e-12, 1.0])
+    z = np.array([0.0, 2.0])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        res = pseudospectrum_from_matrices(g_mat, a_mat, l_mat, z)
+        res_vec, _ = pseudospectrum_from_matrices(
+            g_mat, a_mat, l_mat, z, return_eigenfunctions=True
+        )
+
+    assert res[0] == 0.0
+    assert res_vec[0] == 0.0
+    np.testing.assert_allclose(res[1], 2.0, rtol=1e-10)
+    np.testing.assert_allclose(res_vec[1], 2.0, rtol=1e-10)
+
+
+def test_matrix_form_regularization_defaults_to_1e_14():
+    # An invariant dictionary, A = lam G and L = G, with two functions that
+    # nearly coincide, so that G has the eigenvalues d and 2 - d. G is still
+    # accepted, because d is about 300 times n eps (2 - d). Regularization by
+    # reg_param (2 - d) turns the residual |lam - z| into
+    # |lam - z| sqrt(d / (d + (2 - d) reg_param)), which is 25 percent larger
+    # for 1e-14 than for 1e-13.
+    d = 3e-13
+    g_mat = np.array([[1.0, 1.0 - d], [1.0 - d, 1.0]])
+    matrices = (g_mat, np.exp(0.7j) * g_mat, g_mat)
+    z = np.array([0.3 + 0.2j, -1.1, 0.5j])
+    with_1e_14 = pseudospectrum_from_matrices(*matrices, z, reg_param=1e-14)
+    with_1e_13 = pseudospectrum_from_matrices(*matrices, z, reg_param=1e-13)
+
+    default = pseudospectrum_from_matrices(*matrices, z)
+
+    # The default repeats the computation with 1e-14. This G amplifies rounding
+    # to about 2e-3 of the residual, far less than the 25 percent that
+    # separates the two values of reg_param.
+    np.testing.assert_allclose(default, with_1e_14, rtol=0.02)
+    assert np.all(np.abs(default / with_1e_13 - 1) > 0.1)
+
+
+def gaussian_integers(rng, shape):
+    """Complex array whose real and imaginary parts are integers from -3 to 3."""
+    return rng.integers(-3, 4, shape) + 1j * rng.integers(-3, 4, shape)
+
+
+def test_matrix_form_uses_only_the_hermitian_parts_of_g_and_l():
+    # Integer data with the weight 1 give exact matrices. Adding anti-Hermitian
+    # matrices S = T - T^H with integer entries keeps G + S, L + S and their
+    # Hermitian parts exact, so the residuals should not change. If L were not
+    # symmetrized, its anti-Hermitian part would still cancel later, in the
+    # Hermitian part of the shifted matrix, so only a missing symmetrization
+    # of G can show here.
+    rng = np.random.default_rng(4)
+    psi_x = gaussian_integers(rng, (12, 3))
+    psi_y = gaussian_integers(rng, (12, 3))
+    g_mat, a_mat, l_mat = galerkin_matrices(psi_x, psi_y, 1.0)
+    t_g = gaussian_integers(rng, (3, 3))
+    t_l = gaussian_integers(rng, (3, 3))
+    z = np.array([0.3 + 0.2j, -1.0, 0.5j])
+    reference = pseudospectrum_from_matrices(g_mat, a_mat, l_mat, z)
+
+    perturbed = pseudospectrum_from_matrices(
+        g_mat + (t_g - t_g.conj().T), a_mat, l_mat + (t_l - t_l.conj().T), z
+    )
+
+    np.testing.assert_allclose(perturbed, reference, rtol=1e-12)
