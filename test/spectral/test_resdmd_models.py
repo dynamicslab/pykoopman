@@ -1,6 +1,8 @@
 """Tests for resdmd applied to fitted Koopman models."""
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pykoopman as pk
 import pytest
@@ -349,3 +351,40 @@ def test_mask_selects_pairs_up_to_the_threshold():
 
     np.testing.assert_array_equal(result.mask(1e-3), [True, True, False])
     np.testing.assert_array_equal(result.mask(1e-12), [False, False, False])
+
+
+def three_eigenpair_result():
+    """A ResDMDResult with three eigenpairs, built directly from arrays."""
+    return ResDMDResult(
+        eigenvalues=np.array([1.0, 0.5, 0.2]),
+        residuals=np.array([1e-9, 1e-3, 0.4]),
+        coefficients=np.eye(3),
+    )
+
+
+def test_result_is_immutable():
+    result = three_eigenpair_result()
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        result.residuals = np.zeros(3)
+
+
+def test_results_compare_by_identity():
+    # a result compares by identity, as a plain object does, so == never
+    # compares the array fields element by element, which would have no
+    # single truth value
+    result = three_eigenpair_result()
+    twin = three_eigenpair_result()
+
+    assert result == result
+    assert result != twin
+
+
+def test_result_is_hashable():
+    # a result keeps the identity hash of object, so it can be a key of a
+    # dictionary although its fields are arrays
+    result = three_eigenpair_result()
+
+    lookup = {result: "first"}
+
+    assert lookup[result] == "first"
