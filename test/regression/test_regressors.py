@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import pickle
 
+import lightning as L
 import numpy as np
 import pykoopman as pk
 import pytest
@@ -803,6 +804,39 @@ def test_nndmd_second_fit_continues_from_the_trained_weights(hidden_sizes):
     )
     regressor.fit(_training_spirals())
     _assert_same_model(regressor, trained)
+
+
+@pytest.mark.usefixtures("torch_seed")
+@pytest.mark.parametrize(
+    "infer",
+    [
+        lambda regressor, x: regressor.predict(x),
+        lambda regressor, x: regressor.simulate(x[:1], 3),
+        lambda regressor, x: regressor.phi(x.T),
+        lambda regressor, x: regressor.psi(x.T),
+    ],
+    ids=["predict", "simulate", "phi", "psi"],
+)
+def test_nndmd_fit_after_inference_trains_in_training_mode(infer):
+    """test if a fit after predict, simulate, phi or psi trains in training mode
+
+    These methods switch the network to evaluation mode, and the next fit continues
+    the same network. Lightning 2.2 and later leave the mode to the caller. The
+    test checks every module, because dropout or batch norm sit in submodules.
+    """
+    in_eval_mode = []
+
+    class RecordModes(L.Callback):
+        def on_train_start(self, trainer, pl_module):
+            modules = pl_module.named_modules()
+            in_eval_mode.append([name for name, m in modules if not m.training])
+
+    regressor = _small_nndmd(lbfgs=False, callbacks=[RecordModes()])
+    regressor.fit(_training_spirals())
+    infer(regressor, _training_spirals()[0])
+    regressor.fit(_training_spirals())
+
+    assert in_eval_mode == [[], []]
 
 
 @pytest.mark.usefixtures("torch_seed")

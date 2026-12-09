@@ -1443,7 +1443,10 @@ class NNDMD(BaseRegressor):
         else:
             raise ValueError("check `x` and `y` for `self.fit`")
 
-        # trainer starts to train
+        # trainer starts to train. predict, simulate, phi and psi (which
+        # Koopman.fit calls) switch the network to evaluation mode, and Lightning
+        # 2.2 and later no longer switch it back.
+        network.train()
         self.trainer.fit(network, self.dm)
 
         # A new network replaces the last one only after its training, so that the
