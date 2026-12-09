@@ -8,6 +8,9 @@ from warnings import warn
 import lightning as L
 import numpy as np
 import torch
+from lightning.pytorch.callbacks import ProgressBar
+from lightning.pytorch.callbacks import TQDMProgressBar
+from lightning.pytorch.utilities.argparse import _parse_env_variables
 from pykoopman.regression._base import BaseRegressor
 from sklearn.utils.validation import check_is_fitted
 from torch import nn
@@ -1374,6 +1377,25 @@ class NNDMD(BaseRegressor):
         trainer_kwargs = dict(self.trainer_kwargs)
         if not (isinstance(x, list) and isinstance(y, list)):
             trainer_kwargs.setdefault("limit_val_batches", 0)
+        # With rich installed, Lightning 2.6 shows a RichProgressBar in place of the
+        # tqdm bar of earlier versions. Where the output of a fit is redirected on
+        # Windows with code page 936, that bar raises UnicodeEncodeError when the
+        # fit ends. fit therefore adds the tqdm bar itself, unless the Trainer
+        # arguments, PL_TRAINER_* environment variables included, pass a bar or
+        # switch it off. As with the default callbacks of Lightning, a callbacks
+        # list in trainer_kwargs keeps the bar, and the next fit finds it there.
+        settings = {**vars(_parse_env_variables(L.Trainer)), **trainer_kwargs}
+        callbacks = trainer_kwargs.get("callbacks") or []
+        if isinstance(callbacks, L.Callback):
+            callbacks = [callbacks]
+        enabled = settings.get("enable_progress_bar")
+        if (
+            (enabled is None or enabled)
+            and not settings.get("barebones")
+            and not any(isinstance(cb, ProgressBar) for cb in callbacks)
+        ):
+            callbacks.append(TQDMProgressBar())
+            trainer_kwargs["callbacks"] = callbacks
         self.trainer = L.Trainer(**trainer_kwargs)
 
         self.n_input_features_ = self.config_encoder["input_size"]

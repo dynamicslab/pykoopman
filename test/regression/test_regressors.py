@@ -9,6 +9,8 @@ import numpy as np
 import pykoopman as pk
 import pytest
 import torch
+from lightning.pytorch.callbacks import TQDMProgressBar
+from lightning.pytorch.trainer.connectors import callback_connector
 from pydmd import DMD
 from pykoopman.regression import BaseRegressor
 from pykoopman.regression import EDMD
@@ -837,6 +839,74 @@ def test_nndmd_fit_after_inference_trains_in_training_mode(infer):
     regressor.fit(_training_spirals())
 
     assert in_eval_mode == [[], []]
+
+
+def _small_nndmd_with_default_progress_bar(**trainer_kwargs):
+    """return _small_nndmd without the setting that switches the progress bar off"""
+    regressor = _small_nndmd(lbfgs=False, **trainer_kwargs)
+    kwargs = dict(regressor.trainer_kwargs)
+    del kwargs["enable_progress_bar"]
+    regressor.set_params(trainer_kwargs=kwargs)
+    return regressor
+
+
+@pytest.mark.usefixtures("torch_seed")
+def test_nndmd_fit_shows_the_tqdm_progress_bar_when_rich_is_installed(monkeypatch):
+    """test if fit shows the tqdm progress bar also when rich is installed
+
+    With rich, Lightning 2.6 shows a RichProgressBar by default. Where stdout is
+    redirected on Windows with code page 936, that bar raises UnicodeEncodeError
+    when the fit ends. The test pretends that rich is installed, so that it also
+    runs where rich is not.
+    """
+    monkeypatch.setattr(callback_connector, "_RICH_AVAILABLE", True)
+    regressor = _small_nndmd_with_default_progress_bar()
+    regressor.fit(_training_spirals())
+
+    assert isinstance(regressor.trainer.progress_bar_callback, TQDMProgressBar)
+
+
+@pytest.mark.usefixtures("torch_seed")
+def test_nndmd_second_fit_with_the_callbacks_of_the_caller_shows_one_bar():
+    """test if a second fit with the callbacks list of trainer_kwargs works
+
+    The tqdm bar of the first fit stays in that list, as the default callbacks of
+    Lightning do, so the second fit must not add another one. Lightning raises an
+    error for two progress bars.
+    """
+    callbacks = [L.Callback()]
+    regressor = _small_nndmd_with_default_progress_bar(callbacks=callbacks)
+    regressor.fit(_training_spirals())
+    regressor.fit(_training_spirals())
+
+    bars = [cb for cb in callbacks if isinstance(cb, TQDMProgressBar)]
+    assert bars == [regressor.trainer.progress_bar_callback]
+
+
+@pytest.mark.usefixtures("torch_seed")
+@pytest.mark.parametrize(
+    "trainer_kwargs, environment",
+    [
+        (dict(barebones=True), {}),
+        ({}, {"PL_TRAINER_BAREBONES": "1"}),
+        ({}, {"PL_TRAINER_ENABLE_PROGRESS_BAR": "0"}),
+    ],
+    ids=["barebones", "PL_TRAINER_BAREBONES", "PL_TRAINER_ENABLE_PROGRESS_BAR"],
+)
+def test_nndmd_fit_adds_no_progress_bar_when_the_trainer_switches_it_off(
+    monkeypatch, trainer_kwargs, environment
+):
+    """test if fit adds no progress bar where the Trainer arguments switch it off
+
+    Lightning raises an error for a progress bar in callbacks while the bar is
+    off. Trainer arguments can also come from PL_TRAINER_* environment variables.
+    """
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    regressor = _small_nndmd_with_default_progress_bar(**trainer_kwargs)
+    regressor.fit(_training_spirals())
+
+    assert regressor.trainer.progress_bar_callback is None
 
 
 @pytest.mark.usefixtures("torch_seed")
