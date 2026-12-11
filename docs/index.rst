@@ -23,6 +23,7 @@
     tutorial_koopman_nndmd_examples
     tutorial_linear_system_koopman_eigenfunctions_with_edmd_and_nndmd
     tutorial_sparse_modes_selection_2d_linear_system
+    tutorial_koopman_resdmd_and_mpedmd
 
 .. toctree::
     :maxdepth: 4

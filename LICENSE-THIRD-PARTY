@@ -22,6 +22,10 @@ chapter_11/damped_Duffing_oscillator_example.m and repeats the lines with
 which KoopPseudoSpecQR.m and KoopPseudoSpec.m form the matrices that they pass
 to the eigensolver.
 
+The tutorial notebook docs/tutorial_koopman_resdmd_and_mpedmd.ipynb adapts the
+setting of chapter_11/damped_Duffing_oscillator_example.m: the generation of
+the data, the dictionary and the plots.
+
 MIT License
 
 Copyright (c) 2026 Matthew Colbrook

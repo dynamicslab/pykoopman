@@ -113,6 +113,8 @@ We design `PyKoopman` such that it is compatible to `scikit-learn` objects and m
 
 18. [Sparisfying a minimal Koopman invariant subspace from EDMD for a simple linear system](https://pykoopman.readthedocs.io/en/master/tutorial_sparse_modes_selection_2d_linear_system.html)
 
+19. [Which Koopman eigenvalues can be trusted? Residual DMD and measure-preserving EDMD](https://pykoopman.readthedocs.io/en/master/tutorial_koopman_resdmd_and_mpedmd.html)
+
 ## Installation
 
 PyKoopman works with **Python 3.11** on Windows, macOS and Linux. Newer Python versions do not work, because PyKoopman needs scikit-learn 1.1.3 and PyTorch 2.1, which are not available for them. `python --version` shows which version you have.
