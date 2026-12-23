@@ -157,7 +157,6 @@ class HAVOK(BaseRegressor):
         self._eigenvalues_ = np.exp(eigenvalues_ * dt)
 
         self._unnormalized_modes = self._ur @ self.eigenvectors_
-        self._tmp_compute_psi = np.linalg.inv(self.eigenvectors_) @ self._ur.T
 
         # self.C = np.linalg.multi_dot(
         #     [
@@ -219,7 +218,9 @@ class HAVOK(BaseRegressor):
         """
         if x_col.ndim == 1:
             x_col = x_col.reshape(-1, 1)
-        phi = self._ur.T @ x_col
+        # ur = U S over the r - 1 retained directions is not orthonormal, so the
+        # delay coordinates of x are pinv(ur) @ x, as in predict, not ur.T @ x
+        phi = np.linalg.pinv(self._ur) @ x_col
         return phi
 
     def _compute_psi(self, x_col):
@@ -238,7 +239,9 @@ class HAVOK(BaseRegressor):
         # compute psi - one column if x is a row
         if x_col.ndim == 1:
             x_col = x_col.reshape(-1, 1)
-        psi = self._tmp_compute_psi @ x_col
+        # phi first, then solve: a product inv(V) @ pinv(ur) formed in advance
+        # loses accuracy when ur is ill-conditioned
+        psi = np.linalg.solve(self.eigenvectors_, self._compute_phi(x_col))
         return psi
 
     @property
