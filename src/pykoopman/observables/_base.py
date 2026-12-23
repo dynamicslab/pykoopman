@@ -111,10 +111,10 @@ class ConcatObservables(BaseObservables):
     This class concatenates two or more `BaseObservables` instances into a single
     `ConcatObservables` instance.
 
-    The concatenated observables are handled in such a way that only the first
-    observable with the identity mapping is kept, while the identity mapping in
-    the rest is removed. The same applies to observables that are polynomials with
-    `include_bias=True`, in which case the bias feature is also removed.
+    The state and the constant (bias) feature are kept only once. Only the first
+    observable that contains the state (`include_state=True`) keeps it; every later
+    one loses the columns its measurement matrix reads. Likewise only the first
+    polynomial with `include_bias=True` keeps its bias column.
 
     Args:
         observables_list_ (list, optional): A list of `BaseObservables` instances
@@ -195,33 +195,8 @@ class ConcatObservables(BaseObservables):
 
         self.n_input_features_ = X.shape[1]
 
-        # total number of output features takes care of redundant identity features
-        # for polynomial feature, we will remove the 1 as well if include_bias is true
-
-        first_obs = self.observables_list_[0]
-        s = 0
-        obs_list_contain_state_counter = 1 if first_obs.include_state else 0
-        obs_list_contain_bias_counter = (
-            1 if getattr(first_obs, "include_bias", False) else 0
-        )
-        for obs in self.observables_list_[1:]:
-            assert hasattr(obs, "include_state"), (
-                "observable Must have `include_state' " "attribute"
-            )
-            if obs_list_contain_state_counter > 1 and obs.include_state:
-                s += obs.n_output_features_ - obs.n_input_features_
-            else:
-                s += obs.n_output_features_
-            if obs_list_contain_bias_counter > 1 and getattr(
-                obs, "include_bias", False
-            ):
-                s -= 1
-            obs_list_contain_state_counter += 1 if obs.include_state is True else 0
-            obs_list_contain_bias_counter += (
-                1 if getattr(obs, "include_bias", False) else 0
-            )
-
-        self.n_output_features_ = first_obs.n_output_features_ + s
+        # total number of output features without the repeated state and bias
+        self.n_output_features_ = sum(len(c) for c in self._kept_columns())
 
         # take care of consuming samples in time delay observables: \
         # we will look for the largest delay
@@ -290,36 +265,10 @@ class ConcatObservables(BaseObservables):
         #     check_is_fitted(obs, "n_consumed_samples_")
         check_is_fitted(self, "n_consumed_samples")
         num_samples_updated = X.shape[0] - self.n_consumed_samples
-        first_obs = self.observables_list_[0]
-        obs_list_contain_state_counter = 1 if first_obs.include_state else 0
-        obs_list_contain_bias_counter = (
-            1 if getattr(first_obs, "include_bias", False) else 0
-        )
-        y_list = [first_obs.transform(X)[-num_samples_updated:, :]]
-
-        # only include those features that are not state
-        y_rest_list = []
-        for obs in self.observables_list_[1:]:
-            if obs_list_contain_state_counter > 1 and obs.include_state:
-                y_new = obs.transform(X)[-num_samples_updated:, obs.n_input_features_ :]
-            else:
-                y_new = obs.transform(X)[-num_samples_updated:, :]
-            if obs_list_contain_bias_counter > 1 and getattr(
-                obs, "include_bias", False
-            ):
-                y_new = y_new[:, 1:]
-            obs_list_contain_state_counter += 1 if obs.include_state else 0
-            obs_list_contain_bias_counter += (
-                1 if getattr(obs, "include_bias", False) else 0
-            )
-
-            y_rest_list.append(y_new)
-        y_list += y_rest_list
-
-        # y_list += [
-        #     obs.transform(X)[-num_samples_updated:, obs.n_input_features_ :]
-        #     for obs in self.observables_list_[1:]
-        # ]
+        y_list = [
+            obs.transform(X)[-num_samples_updated:, columns]
+            for obs, columns in zip(self.observables_list_, self._kept_columns())
+        ]
         y = np.hstack(y_list)
         return y
 
@@ -341,15 +290,41 @@ class ConcatObservables(BaseObservables):
         """
         check_is_fitted(self, "n_input_features_")
 
-        concat_feature_names = self.observables_list_[0].get_feature_names()
-        for obs in self.observables_list_[1:]:
-            if getattr(obs, "include_bias", False):
-                concat_feature_names += obs.get_feature_names()[
-                    obs.n_input_features_ + 1 :
-                ]
-            else:
-                concat_feature_names += obs.get_feature_names()[obs.n_input_features_ :]
+        concat_feature_names = []
+        for obs, columns in zip(self.observables_list_, self._kept_columns()):
+            names = obs.get_feature_names(input_features)
+            concat_feature_names += [names[j] for j in columns]
         return concat_feature_names
+
+    def _kept_columns(self):
+        """Return, for each observable, the indices of its columns that are kept.
+
+        Only the first observable that contains the state keeps it; the state
+        columns of an observable are the columns its measurement matrix reads.
+        Likewise only the first polynomial with `include_bias=True` keeps its bias,
+        which is its first column.
+
+        Returns:
+            list of numpy.ndarray: One array of column indices per observable.
+        """
+        kept = []
+        has_state = False
+        has_bias = False
+        for obs in self.observables_list_:
+            assert hasattr(obs, "include_state"), (
+                "observable Must have `include_state' " "attribute"
+            )
+            keep = np.ones(obs.n_output_features_, dtype=bool)
+            if obs.include_state:
+                if has_state:
+                    keep[np.any(obs.measurement_matrix_ != 0, axis=0)] = False
+                has_state = True
+            if getattr(obs, "include_bias", False):
+                if has_bias:
+                    keep[0] = False
+                has_bias = True
+            kept.append(np.flatnonzero(keep))
+        return kept
 
     def inverse(self, y):
         """Invert the transformation to get system state `x`.
