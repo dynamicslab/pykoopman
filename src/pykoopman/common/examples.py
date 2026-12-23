@@ -553,8 +553,9 @@ class torus_dynamics:
         # Initilization
         # In physical space
         self.X = np.ndarray((self.n_states**2, self.n_samples))
-        # In Fourier space
-        self.Xhat = np.ndarray((self.n_states**2, self.n_samples), complex)
+        # In Fourier space. Zeros, not np.ndarray: each step below writes only the
+        # J coefficients of its column, so the others must already be zero.
+        self.Xhat = np.zeros((self.n_states**2, self.n_samples), complex)
         self.time_vector = np.zeros(self.n_samples)
 
         # Set initial condition
