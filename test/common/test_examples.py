@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pykoopman.common.examples as examples
 import pytest
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d import Axes3D
@@ -580,6 +581,39 @@ def test_torus_dynamics_viz_all_modes_fewer_modes_than_sparsity(torus, clean_fig
     for k, (ax, call) in enumerate(zip(fig.axes, viz_torus.call_args_list)):
         assert call.args[0] is ax
         np.testing.assert_array_equal(call.args[1], modes[:, k].reshape(n, n))
+
+
+class _NanFilledNumpy:
+    """numpy, except that np.ndarray and np.empty return memory filled with NaN.
+
+    Neither initializes its memory. NaN is one legal content, so a result that
+    depends on that memory shows up every time, whatever the allocator happens
+    to return on a given machine.
+    """
+
+    def __getattr__(self, name):
+        return getattr(np, name)
+
+    @staticmethod
+    def ndarray(shape, dtype=float):
+        return np.full(shape, np.nan, dtype=dtype)
+
+    empty = ndarray
+
+
+def test_torus_advance_discrete_time_matches_advance(monkeypatch):
+    # Without control, stepping the Fourier coefficients by exp((d + 2 pi i f) dt)
+    # must reproduce the continuous-time solution of advance, in Fourier space
+    # and in physical space, for every snapshot.
+    monkeypatch.setattr(examples, "np", _NanFilledNumpy())
+    torus = torus_dynamics(n_states=16, sparsity=3, freq_max=3)
+    torus.advance(60, dt=0.1)
+    x_exact, xhat_exact = torus.X.copy(), torus.Xhat.copy()
+
+    torus.advance_discrete_time(60, dt=0.1)
+
+    np.testing.assert_allclose(torus.Xhat, xhat_exact, atol=1e-12)
+    np.testing.assert_allclose(torus.X, x_exact, atol=1e-12)
 
 
 def test_slow_manifold_visualize_trajectories(clean_figures):

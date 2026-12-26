@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 from numpy import hstack
+from numpy import int64
 from numpy import iscomplexobj
 from numpy import linspace
 from numpy import stack
@@ -349,6 +350,48 @@ def test_time_delay_inverse_three_obs(
 def test_bad_polynomial_inputs():
     with pytest.raises(ValueError):
         Polynomial(degree=0)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"delay": 0.05},  # a time step instead of a number of samples
+        {"delay": 1.5},
+        {"delay": 0},
+        {"delay": -1},
+        {"n_delays": 2.5},
+        {"n_delays": -1},
+    ],
+)
+def test_bad_time_delay_inputs(kwargs):
+    # int() used to cut a delay of 0.05 (or 1.5) to 0 (or 1), and delay 0 was
+    # accepted, so every block could be a copy of x(t). Negative values were
+    # already rejected.
+    with pytest.raises(ValueError, match="whole number"):
+        TimeDelay(**kwargs)
+
+
+def test_time_delay_accepts_whole_numbers_of_samples(data_random):
+    x = data_random
+    observables = TimeDelay(delay=int64(2), n_delays=3.0)
+
+    assert (observables.delay, observables.n_delays) == (2, 3)
+    assert observables.fit_transform(x).shape == (x.shape[0] - 6, 4 * x.shape[1])
+
+
+@pytest.mark.parametrize("delay", [0, 0.05])
+def test_time_delay_set_params_cannot_bypass_the_input_check(data_random, delay):
+    # GridSearchCV changes parameters with set_params, which skips __init__.
+    observables = TimeDelay().set_params(delay=delay)
+
+    with pytest.raises(ValueError, match="whole number"):
+        observables.fit(data_random)
+
+
+def test_time_delay_fit_uses_parameters_set_after_construction(data_random):
+    observables = TimeDelay(delay=1, n_delays=2).set_params(delay=3)
+
+    assert observables.fit(data_random).n_consumed_samples == 6
 
 
 def test_bad_custom_observables_inputs():
