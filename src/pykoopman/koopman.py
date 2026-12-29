@@ -429,8 +429,12 @@ class Koopman(BaseEstimator):
         #     raise ValueError("this type of self.observable has no C")
         # return self._pipeline.steps[0][1].measurement_matrix_
 
-        measure_mat = self._pipeline.steps[0][1].measurement_matrix_
+        observables = self._pipeline.steps[0][1]
         ur = self._pipeline.steps[-1][1].ur
+        if isinstance(observables, Identity):
+            # the identity matrix times ur is ur, so skip building the identity
+            return ur.astype(np.result_type(ur.dtype, np.float64))
+        measure_mat = observables.measurement_matrix_
         C = measure_mat @ ur
         return C
 
