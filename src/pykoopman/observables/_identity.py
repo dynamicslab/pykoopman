@@ -1,6 +1,8 @@
 """module for Linear observables"""
 from __future__ import annotations
 
+from functools import cached_property
+
 import numpy as np
 from sklearn.utils.validation import check_is_fitted
 
@@ -41,14 +43,26 @@ class Identity(BaseObservables):
         x = validate_input(x)
         if not isinstance(x, list):
             self.n_input_features_ = self.n_output_features_ = x.shape[1]
-            self.measurement_matrix_ = np.eye(x.shape[1]).T
         else:
             self.n_input_features_ = self.n_output_features_ = x[0].shape[1]
-            self.measurement_matrix_ = np.eye(x[0].shape[1]).T
+        # drop the identity matrix that an earlier access cached for the old size
+        self.__dict__.pop("measurement_matrix_", None)
 
         self.n_consumed_samples = 0
 
         return self
+
+    @cached_property
+    def measurement_matrix_(self):
+        """numpy.ndarray: The identity matrix of shape (n_input_features_,
+        n_input_features_), which maps the observables back to the state.
+
+        It is built when it is first read, not at fit: `inverse` and
+        `Koopman.C` do not need it, and with many state variables it is large
+        (2 GiB for 16384 of them).
+        """
+        check_is_fitted(self, "n_input_features_")
+        return np.eye(self.n_input_features_).T
 
     def transform(self, x):
         """
@@ -64,6 +78,34 @@ class Identity(BaseObservables):
         """
         check_is_fitted(self, "n_input_features_")
         return x
+
+    def inverse(self, y):
+        """
+        Map the observables back to the state, which for the identity is `y`.
+
+        It returns the values of `y` as a new array of at least float64, as
+        `y @ self.measurement_matrix_.T` would, without the identity matrix.
+
+        Args:
+            y (np.ndarray): The transformed data, of shape (n_samples,
+                n_output_features) or (n_output_features,).
+
+        Returns:
+            np.ndarray: The state, of shape (n_samples, n_input_features).
+
+        Raises:
+            ValueError: If `y` does not have n_output_features columns.
+        """
+        check_is_fitted(self, "n_input_features_")
+        if y.ndim == 1:
+            y = y.reshape(1, -1)
+        if y.shape[1] != self.n_output_features_:
+            raise ValueError(
+                "Wrong number of input features."
+                f"Expected y.shape[1] = {self.n_output_features_}; "
+                f"instead y.shape[1] = {y.shape[1]}."
+            )
+        return y.astype(np.result_type(y.dtype, np.float64))
 
     def get_feature_names(self, input_features=None):
         """
