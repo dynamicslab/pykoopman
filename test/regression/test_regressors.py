@@ -18,6 +18,7 @@ from pykoopman.regression import KDMD
 from pykoopman.regression import NNDMD
 from pykoopman.regression import PyDMDRegressor
 from pykoopman.regression._nndmd import DissipativeKoopmanOperator
+from sklearn.gaussian_process.kernels import DotProduct
 from sklearn.gaussian_process.kernels import RBF
 from sklearn.model_selection import GridSearchCV
 
@@ -297,6 +298,70 @@ def test_fit_regressors(data_xy, regressor):
     """
     x, y = data_xy
     regressor.fit(x, y)
+
+
+def _synthetic_oscillator():
+    rng = np.random.default_rng(0)
+    B = rng.standard_normal((20, 6))
+    B /= np.linalg.norm(B, axis=0, keepdims=True)
+    dt = 0.002
+    t = np.arange(200) * dt
+    freqs = (4.0, 20.0, 50.0)
+    amps = (1.0, 0.8, 0.6)
+    C = np.vstack(
+        [
+            v
+            for a, f in zip(amps, freqs)
+            for v in (a * np.cos(2 * np.pi * f * t), a * np.sin(2 * np.pi * f * t))
+        ]
+    )
+    true_eigs = np.array(
+        [np.exp(s * 2j * np.pi * f * dt) for f in freqs for s in (1, -1)]
+    )
+    return (B @ C).T, true_eigs
+
+
+@pytest.mark.parametrize(
+    "regressor",
+    [
+        PyDMDRegressor(DMD(svd_rank=6, forward_backward=True)),
+        KDMD(svd_rank=6, kernel=DotProduct(sigma_0=0.0), forward_backward=True),
+        PyDMDRegressor(
+            DMD(svd_rank=6, forward_backward=True), tikhonov_regularization=1e-12
+        ),
+        KDMD(
+            svd_rank=6,
+            kernel=DotProduct(sigma_0=0.0),
+            forward_backward=True,
+            tikhonov_regularization=1e-12,
+        ),
+    ],
+)
+def test_forward_backward_basis_consistency(regressor):
+    """Forward-backward DMD must recover exact eigenvalues on noise-free data."""
+    x, true_eigs = _synthetic_oscillator()
+    eigs = regressor.fit(x).eigenvalues_
+    for lam in true_eigs:
+        assert np.min(np.abs(eigs - lam)) < 1e-10
+
+
+def test_kdmd_forward_backward_regularization_is_consistent():
+    """test if the regularized forward and backward KDMD fits agree on y = x
+
+    With identical input and output data, the forward and the backward fit
+    solve the same regularized problem, so the operator is the identity. The
+    forward operator has a condition number of about 3 here, so rounding errors
+    stay near 1e-15. A backward fit without the regularization gives 0.49.
+    """
+    x, _ = _synthetic_oscillator()
+    regressor = KDMD(
+        svd_rank=6,
+        kernel=DotProduct(sigma_0=0.0),
+        forward_backward=True,
+        tikhonov_regularization=1.0,
+    )
+    regressor.fit(x, x)
+    np.testing.assert_allclose(regressor.state_matrix_, np.eye(6), rtol=0, atol=1e-12)
 
 
 @pytest.mark.parametrize("normalize", [False, True], ids=["raw", "normalized"])

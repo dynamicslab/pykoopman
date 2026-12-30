@@ -119,10 +119,21 @@ class PyDMDRegressor(BaseRegressor):
             U, s, V, Y, self.tikhonov_regularization, _norm_X
         )
         if self.forward_backward:
-            # b stands for "backward"
-            bU, bs, bV = compute_svd(Y, svd_rank=len(s))
-            atilde_back = self._least_square_operator(
-                bU, bs, bV, X, self.tikhonov_regularization, _norm_X
+            # Fit the backward operator in the basis U of the forward
+            # operator, so that the two can be combined (Dawson et al. 2016,
+            # Eqs. 13 to 15). A separate SVD of Y gives a backward operator in
+            # other coordinates.
+            X_tilde = U.T.conj() @ X
+            Y_tilde = U.T.conj() @ Y
+            bU, bs, bV = compute_svd(Y_tilde, svd_rank=len(s))
+            atilde_back = np.linalg.multi_dot(
+                [
+                    bU,
+                    self._least_square_operator(
+                        bU, bs, bV, X_tilde, self.tikhonov_regularization, _norm_X
+                    ),
+                    bU.T.conj(),
+                ]
             )
             atilde = sqrtm(atilde @ np.linalg.inv(atilde_back))
 

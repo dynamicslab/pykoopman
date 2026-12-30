@@ -349,22 +349,32 @@ class KDMD(BaseRegressor):
 
         # optional compute fb
         if self.forward_backward:
-            KYY = self.kernel(Y, Y)
+            # Fit the backward operator in the basis of the forward operator,
+            # Phi_X U diag(1/sqrt(s2)), so that the two can be combined
+            # (Dawson et al. 2016, Eqs. 13 to 15). A separate eigenbasis of
+            # K(Y, Y) gives a backward operator in other coordinates.
             KXY = KYX.T
-            bU, bs2, _ = compute_svd(KYY, self.svd_rank)
-            bs = np.sqrt(bs2)
-            if self.tikhonov_regularization is not None:
-                bs = (
-                    bs**2 + self.tikhonov_regularization * np.linalg.norm(Y)
-                ) * np.reciprocal(bs)
-
-            atilde_back = (
-                np.diag(np.reciprocal(bs))
-                @ bU.T.conj()
-                @ KXY.T
-                @ bU
-                @ np.diag(np.reciprocal(bs))
-            )
+            inv_s = np.diag(np.reciprocal(np.sqrt(s2)))
+            X_tilde = inv_s @ U.T.conj() @ KXX
+            Y_tilde = inv_s @ U.T.conj() @ KXY
+            if self.tikhonov_regularization is None:
+                atilde_back = X_tilde @ np.linalg.pinv(Y_tilde)
+            else:
+                # The regularized forward operator above equals
+                # G (G + c)^-1 Y_tilde X_tilde^* (G + c)^-1, with G the Gram
+                # matrix of X_tilde and c = tikhonov_regularization * ||X||.
+                # The backward fit applies the same estimator to Y_tilde, with
+                # c = tikhonov_regularization * ||Y|| as before.
+                gram = Y_tilde @ Y_tilde.T.conj()
+                shrink = np.linalg.inv(
+                    gram
+                    + self.tikhonov_regularization
+                    * np.linalg.norm(Y)
+                    * np.eye(gram.shape[0])
+                )
+                atilde_back = np.linalg.multi_dot(
+                    [gram, shrink, X_tilde, Y_tilde.T.conj(), shrink]
+                )
             koopman_matrix = sqrtm(koopman_matrix @ np.linalg.inv(atilde_back))
 
         # self._regressor_atilde = atilde
