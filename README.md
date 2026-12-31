@@ -6,7 +6,7 @@
 
 ## Data-driven approximation of Koopman operator
 
-![Koopman Operator](docs/JOSS/Fig1.png)
+![Koopman Operator](https://raw.githubusercontent.com/dynamicslab/pykoopman/master/docs/JOSS/Fig1.png)
 
 Given a nonlinear dynamical system,
 
@@ -27,7 +27,7 @@ lifted system.
 
 ### Structure of PyKoopman
 
-![PyKoopman Structure](docs/JOSS/Fig2.png)
+![PyKoopman Structure](https://raw.githubusercontent.com/dynamicslab/pykoopman/master/docs/JOSS/Fig2.png)
 
 PyKoopman package is centered around the `Koopman` class and `KoopmanContinuous` class. It consists of two key components
 
@@ -48,10 +48,10 @@ We design `PyKoopman` such that it is compatible to `scikit-learn` objects and m
     `Identity`
   - Multivariate polynomials: `Polynomial`
   - Time delay coordinates: `TimeDelay`
-  - Radial basis functions: `RadialBasisFunctions`
+  - Radial basis functions: `RadialBasisFunction`
   - Random Fourier features: `RandomFourierFeatures`
   - Custom library (defined by user-supplied functions): `CustomObservables`
-  - Concatenation of observables: `ConcatObservables`
+  - Concatenation of observables: join them with `+`, as in `Identity() + Polynomial()`
 
 
 - System identification method for performing regression
@@ -72,7 +72,7 @@ We design `PyKoopman` such that it is compatible to `scikit-learn` objects and m
 - Verification of computed Koopman spectra
 
   - Residual dynamic mode decomposition, with residuals of eigenpairs and
-    pseudospectra: `resdmd`, `eigenpair_residuals`, `pseudospectrum`
+    pseudospectra: `resdmd`, `eigenpair_residuals`, `pseudospectrum` in `pykoopman.spectral`
 
 
 ### Examples
@@ -111,7 +111,7 @@ We design `PyKoopman` such that it is compatible to `scikit-learn` objects and m
 
 17. [EDMD and NNDMD for a simple linear system](https://pykoopman.readthedocs.io/en/master/tutorial_linear_system_koopman_eigenfunctions_with_edmd_and_nndmd.html)
 
-18. [Sparisfying a minimal Koopman invariant subspace from EDMD for a simple linear system](https://pykoopman.readthedocs.io/en/master/tutorial_sparse_modes_selection_2d_linear_system.html)
+18. [Sparsifying a minimal Koopman invariant subspace from EDMD for a simple linear system](https://pykoopman.readthedocs.io/en/master/tutorial_sparse_modes_selection_2d_linear_system.html)
 
 19. [Which Koopman eigenvalues can be trusted? Residual DMD and measure-preserving EDMD](https://pykoopman.readthedocs.io/en/master/tutorial_koopman_resdmd_and_mpedmd.html)
 
@@ -153,7 +153,7 @@ pip install pykoopman
 python -c "import pykoopman; print(pykoopman.__version__)"
 ```
 
-The second command prints the version of PyKoopman, which should be 1.2.5 or newer. A warning about `pkg_resources` is harmless.
+The second command prints the version of PyKoopman, which should be 1.3.0 or newer. If it is older, run `pip install -U pykoopman` in an environment with Python 3.11.
 
 ### 2b. To run the tutorials or change the code: install from source
 
@@ -196,7 +196,6 @@ pip install torch==2.1.2 --index-url https://download.pytorch.org/whl/cu121
 |---|---|
 | `Failed to build scikit-learn` or `No module named 'distutils'` | The environment does not use Python 3.11. Check with `python --version` and create the environment again with step 1. |
 | `running scripts is disabled on this system` when you activate the environment in PowerShell | Run `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` once, as the [Python documentation](https://docs.python.org/3/library/venv.html) explains, or use the Command Prompt. |
-| `No module named 'lightning_cloud.openapi...'` on Windows | The path of the environment is too long for Windows. Create it in a folder with a short path, for example `C:\pykoopman-env`. |
 
 ## Documentation
 The documentation for PyKoopman is hosted on [Read the Docs](https://pykoopman.readthedocs.io/en/master/).
@@ -218,7 +217,7 @@ The `dev` extra adds the test, documentation and notebook tools, so you can run 
 pytest
 ```
 
-We recommed using `pre-commit` to format your code. Once you have staged changes to commit
+We recommend using `pre-commit` to format your code. Once you have staged changes to commit
 
 ```bash
 git add path/to/changed/file.py
@@ -255,10 +254,10 @@ journal = {Journal of Open Source Software}}
 ```
 
 ## Related packages
-* [PySINDy](https://github.com/dynamicslab/pysindy/) - A Python libray for the Sparse Identification of Nonlinear Dynamical
+* [PySINDy](https://github.com/dynamicslab/pysindy/) - A Python library for the Sparse Identification of Nonlinear Dynamical
   systems (SINDy) method introduced in Brunton et al. (2016a).
 * [Deeptime](https://github.com/deeptime-ml/deeptime) - A Python library for the analysis of time series data with methods for dimension reduction, clustering, and Markov model estimation.
-* [PyDMD](https://github.com/mathLab/PyDMD/) - A Python package using the Dynamic Mode Decomposition (DMD) for a data-driven model simplification based on spatiotemporal coherent structures. DMD is a great alternative to SINDy.
+* [PyDMD](https://github.com/PyDMD/PyDMD) - A Python package using the Dynamic Mode Decomposition (DMD) for a data-driven model simplification based on spatiotemporal coherent structures. DMD is a great alternative to SINDy.
 * [pykoop](https://github.com/decargroup/pykoop) - a Koopman operator identification library written in Python
 * [DLKoopman](https://github.com/GaloisInc/dlkoopman) - a deep learning library for
   Koopman operator
