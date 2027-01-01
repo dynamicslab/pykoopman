@@ -37,11 +37,11 @@ class RadialBasisFunction(BaseObservables):
         The implementation is based on the following references:
 
         - Williams, Matthew O and Kevrekidis, Ioannis G and Rowley, Clarence W
-          "A data-driven approximation of the {K}oopman operator: extending dynamic
+          "A data-driven approximation of the Koopman operator: extending dynamic
           mode decomposition."
-          Journal of Nonlinear Science 6 (2015): 1307-1346
+          Journal of Nonlinear Science 25.6 (2015): 1307-1346
         - Williams, Matthew O and Rowley, Clarence W and Kevrekidis, Ioannis G
-          "A Kernel Approach to Data-Driven {K}oopman Spectral Analysis."
+          "A kernel-based method for data-driven Koopman spectral analysis."
           Journal of Computational Dynamics 2.2 (2015): 247-265
         - Korda, Milan and Mezic, Igor
           "Linear predictors for nonlinear dynamical systems: Koopman operator meets

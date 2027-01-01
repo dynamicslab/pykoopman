@@ -52,7 +52,7 @@ class Koopman(BaseEstimator):
             Whether or not warnings should be silenced during fitting.
 
     Attributes:
-        model: sklearn.pipeline.Pipeline
+        _pipeline: sklearn.pipeline.Pipeline
             Internal representation of the forward model.
             Applies the observables and the regressor.
 

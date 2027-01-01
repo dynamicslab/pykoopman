@@ -36,10 +36,10 @@ class EDMD(BaseRegressor):
             underlying system.
         _eigenvalues_ (numpy.ndarray): Identified Koopman lambda.
         _eigenvectors_ (numpy.ndarray): Identified Koopman eigenvectors.
-        _unnormalized_modes_ (numpy.ndarray): Identified Koopman eigenvectors.
+        _unnormalized_modes (numpy.ndarray): Raw EDMD V with each column as one EDMD
+            mode.
         n_samples_ (int): Number of samples.
         n_input_features_ (int): Number of input features.
-        C (numpy.ndarray): Matrix that maps psi to the input features.
     """
 
     def __init__(self, svd_rank=1.0, tlsq_rank=0):

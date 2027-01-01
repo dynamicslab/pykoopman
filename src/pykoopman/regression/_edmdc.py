@@ -33,12 +33,6 @@ class EDMDc(BaseRegressor):
             Identified state transition matrix A of the underlying system.
         control_matrix_ (numpy.ndarray):
             Identified control matrix B of the underlying system.
-        projection_matrix_ (numpy.ndarray):
-            Projection matrix into low-dimensional subspace of shape (n_input_features
-            +n_control_features, svd_rank).
-        projection_matrix_output_ (numpy.ndarray):
-            Projection matrix into low-dimensional subspace of shape (n_input_features
-            +n_control_features, svd_output_rank).
     """
 
     def __init__(self):
