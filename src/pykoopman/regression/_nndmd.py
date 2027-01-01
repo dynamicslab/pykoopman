@@ -1246,6 +1246,8 @@ class NNDMD(BaseRegressor):
             (default: 'equal').
         normalize_std_factor (float): Standard deviation factor for normalization
             (default: 2.0).
+        std_koopman (float): Standard deviation of the truncated normal distribution
+            used to initialize the weights of the Koopman operator (default: 0.1).
         include_state (bool): Whether the encoder returns the state in front of the
             learned observables. If True, the first `config_encoder["input_size"]`
             observables are the state as the encoder receives it (normalized when
@@ -1265,13 +1267,14 @@ class NNDMD(BaseRegressor):
 
     Note:
         The `n_samples_` attribute is meaningless for this class.
-        The `dt` argument is only included to please the regressor class and has no
-            real use.
+
+        The `dt` argument of `fit` is only included to please the regressor class and
+        has no real use.
+
         Calling `fit` again continues from the current weights of the network. If
-            `mode`, `dt`, `look_forward`, `config_encoder`, `config_decoder`,
-            `lbfgs`, `std_koopman` or `include_state` has changed since the network
-            was built, for example with `set_params`, `fit` starts from a new
-            network instead.
+        `mode`, `dt`, `look_forward`, `config_encoder`, `config_decoder`, `lbfgs`,
+        `std_koopman` or `include_state` has changed since the network was built, for
+        example with `set_params`, `fit` starts from a new network instead.
 
     """
 
@@ -1524,7 +1527,7 @@ class NNDMD(BaseRegressor):
 
         Returns:
             numpy.ndarray: Predicted system state after n steps, of shape
-                (n_samples, n_features).
+            (n_samples, n_features).
 
         Note:
             By default, the model is stored on the CPU for inference.
@@ -1549,7 +1552,7 @@ class NNDMD(BaseRegressor):
 
         Args:
             x (np.ndarray or torch.Tensor): The initial state of the system.
-            Should be a 2D array/tensor.
+                Should be a 2D array/tensor.
             n_steps (int): The number of time steps to simulate the system forward.
 
         Returns:

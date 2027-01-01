@@ -30,7 +30,7 @@ class Koopman(BaseEstimator):
 
     The input-output data is all row-wise if stated elsewhere.
     All of the matrix, are based on column-wise linear system.
-    This class is inherited from `pykoopman.regression.BaseEstimator`.
+    This class is inherited from `sklearn.base.BaseEstimator`.
 
     Args:
         observables: observables object, optional
@@ -367,7 +367,7 @@ class Koopman(BaseEstimator):
                 State vectors to be evaluated for phi.
 
         Returns:
-            phi: numpy.ndarray, shape (n_samples, self.n_output_features_)
+            phi: numpy.ndarray, shape (n_modes, n_samples)
                 Value of phi evaluated at input `x_col`.
         """
         x = x_col.T
@@ -383,7 +383,7 @@ class Koopman(BaseEstimator):
                 State vectors to be evaluated for psi.
 
         Returns:
-            eigen_phi: numpy.ndarray, shape (n_samples, self.n_output_features_)
+            eigen_phi: numpy.ndarray, shape (n_modes, n_samples)
                 Value of psi evaluated at input `x_col`.
         """
         x = x_col.T

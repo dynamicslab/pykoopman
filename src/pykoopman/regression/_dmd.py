@@ -21,14 +21,14 @@ class PyDMDRegressor(BaseRegressor):
     This class provides a wrapper for the `pydmd` regressor. The details about
     `pydmd` can be found in the reference:
 
-    Demo, N., Tezzele, M., & Rozza, G. (2018). PyDMD: Python dynamic mode decomposition.
-    Journal of Open Source Software, 3(22), 530.
+    `Demo, N., Tezzele, M., & Rozza, G. (2018). PyDMD: Python dynamic mode
+    decomposition. Journal of Open Source Software, 3(22), 530.
     <https://joss.theoj.org/papers/10.21105/joss.00530.pdf>`_
 
     Args:
         regressor (DMDBase): A regressor instance from DMDBase in `pydmd`.
         tikhonov_regularization (bool or None, optional): Indicates if Tikhonov
-        regularization should be applied. Defaults to None.
+            regularization should be applied. Defaults to None.
 
     Attributes:
         tlsq_rank (int): Rank for truncation in TLSQ method. If 0, no noise reduction
@@ -166,7 +166,7 @@ class PyDMDRegressor(BaseRegressor):
 
         Returns:
             np.ndarray: Predicted values of `x` one timestep in the future. The shape
-                is (n_samples, n_features).
+            is (n_samples, n_features).
         """
         if x.ndim == 1:
             x = x.reshape(1, -1)
@@ -329,7 +329,7 @@ class PyDMDRegressor(BaseRegressor):
         The raw DMD V with each column as one DMD mode.
 
         This method checks if the regressor is fitted before returning the unnormalized
-            modes.
+        modes.
 
         Returns:
             numpy.ndarray: The unnormalized modes.

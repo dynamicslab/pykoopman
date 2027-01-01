@@ -64,7 +64,7 @@ class RandomFourierFeatures(BaseObservables):
 
         Args:
             x (numpy.ndarray): Measurement data to be fit. Shape (n_samples,
-                n_input_features_).
+                n_input_features).
             y (numpy.ndarray, optional): Time-shifted measurement data to be fit.
                 Defaults to None.
 
@@ -112,11 +112,11 @@ class RandomFourierFeatures(BaseObservables):
 
         Args:
             x (numpy.ndarray): Measurement data to be fit. Shape (n_samples,
-                n_input_features_).
+                n_input_features).
 
         Returns:
             y (numpy.ndarray): Evaluation of observables at `x`. Shape (n_samples,
-                n_output_features_).
+            n_output_features).
         """
 
         check_is_fitted(self, "n_input_features_")

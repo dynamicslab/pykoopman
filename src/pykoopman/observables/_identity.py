@@ -54,8 +54,8 @@ class Identity(BaseObservables):
 
     @cached_property
     def measurement_matrix_(self):
-        """numpy.ndarray: The identity matrix of shape (n_input_features_,
-        n_input_features_), which maps the observables back to the state.
+        """numpy.ndarray: The identity matrix of shape (n_input_features,
+        n_input_features), which maps the observables back to the state.
 
         It is built when it is first read, not at fit: `inverse` and
         `Koopman.C` do not need it, and with many state variables it is large
@@ -74,7 +74,7 @@ class Identity(BaseObservables):
 
         Returns:
             array-like: Returns the transformed data which is the same as the input
-                data in this case.
+            data in this case.
         """
         check_is_fitted(self, "n_input_features_")
         return x

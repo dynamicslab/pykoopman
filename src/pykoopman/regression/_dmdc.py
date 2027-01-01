@@ -432,7 +432,7 @@ class DMDc(BaseRegressor):
         The raw DMD V with each column as one DMD mode.
 
         This method checks if the regressor is fitted before returning the unnormalized
-            modes.
+        modes.
 
         Returns:
             numpy.ndarray: The unnormalized modes.

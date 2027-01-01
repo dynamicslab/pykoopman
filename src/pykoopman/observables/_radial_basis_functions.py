@@ -35,6 +35,7 @@ class RadialBasisFunction(BaseObservables):
 
     Note:
         The implementation is based on the following references:
+
         - Williams, Matthew O and Kevrekidis, Ioannis G and Rowley, Clarence W
           "A data-driven approximation of the {K}oopman operator: extending dynamic
           mode decomposition."
@@ -57,6 +58,33 @@ class RadialBasisFunction(BaseObservables):
         polyharmonic_coeff=1.0,
         include_state=True,
     ):
+        """
+        Initializes the RadialBasisFunction with specified parameters.
+
+        Args:
+            rbf_type (str, optional): The type of radial basis functions to be used.
+                Options are: 'gauss', 'thinplate', 'invquad', 'invmultquad',
+                'polyharmonic'. Defaults to 'gauss'.
+            n_centers (int, optional): The number of centers to compute RBF with.
+                Must be a non-negative integer. Defaults to 10.
+            centers (numpy array, optional): The centers to compute RBF with.
+                If provided, it should have a shape of (n_input_features, n_centers).
+                Defaults to None, in which case the centers are uniformly distributed
+                over input data.
+            kernel_width (float, optional): The kernel width for Gaussian RBFs.
+                Must be a non-negative float. Defaults to 1.0.
+            polyharmonic_coeff (float, optional): The polyharmonic coefficient for
+                polyharmonic RBFs. Must be a non-negative float. Defaults to 1.0.
+            include_state (bool, optional): Whether to include the input coordinates
+                as additional coordinates in the observable. Defaults to True.
+
+        Raises:
+            TypeError: If rbf_type is not a string, n_centers is not an int, or
+                include_state is not a bool.
+            ValueError: If n_centers, kernel_width or polyharmonic_coeff is negative,
+                rbf_type is not of available type, or centers is provided but
+                n_centers is not equal to centers.shape[1].
+        """
         super().__init__()
         if type(rbf_type) != str:
             raise TypeError("rbf_type must be a string")
@@ -94,31 +122,18 @@ class RadialBasisFunction(BaseObservables):
 
     def fit(self, x, y=None):
         """
-        Initializes the RadialBasisFunction with specified parameters.
+        Fit to measurement data.
+
+        If ``centers`` is None, the centers are drawn at random and scaled to the range
+        of each input feature.
 
         Args:
-            rbf_type (str, optional): The type of radial basis functions to be used.
-                Options are: 'gauss', 'thinplate', 'invquad', 'invmultquad',
-                'polyharmonic'. Defaults to 'gauss'.
-            n_centers (int, optional): The number of centers to compute RBF with.
-                Must be a non-negative integer. Defaults to 10.
-            centers (numpy array, optional): The centers to compute RBF with.
-                If provided, it should have a shape of (n_input_features, n_centers).
-                Defaults to None, in which case the centers are uniformly distributed
-                over input data.
-            kernel_width (float, optional): The kernel width for Gaussian RBFs.
-                Must be a non-negative float. Defaults to 1.0.
-            polyharmonic_coeff (float, optional): The polyharmonic coefficient for
-                polyharmonic RBFs. Must be a non-negative float. Defaults to 1.0.
-            include_state (bool, optional): Whether to include the input coordinates
-                as additional coordinates in the observable. Defaults to True.
+            x (numpy.ndarray): Measurement data to be fit, with shape (n_samples,
+                n_input_features).
+            y (None): Dummy parameter retained for sklearn compatibility.
 
-        Raises:
-            TypeError: If rbf_type is not a string, n_centers is not an int, or
-                include_state is not a bool.
-            ValueError: If n_centers, kernel_width or polyharmonic_coeff is negative,
-                rbf_type is not of available type, or centers is provided but
-                n_centers is not equal to centers.shape[1].
+        Returns:
+            RadialBasisFunction: The fitted instance.
         """
         x = validate_input(x)
         n_samples, n_features = x.shape
