@@ -107,13 +107,13 @@ class MPEDMD(BaseRegressor):
     Attributes:
         _coef_ (numpy.ndarray): The matrix ``state_matrix_``.
         _state_matrix_ (numpy.ndarray): Transpose of the mpEDMD matrix, with
-            shape (r, r). Without ``svd_rank``, r is n_input_features_; with
+            shape (r, r). Without ``svd_rank``, r is ``n_input_features_``; with
             it, r is the number of retained directions.
         _eigenvalues_ (numpy.ndarray): Eigenvalues of the mpEDMD matrix. They
             have modulus one.
         _eigenvectors_ (numpy.ndarray): Eigenvectors of ``state_matrix_``.
         _ur (numpy.ndarray): Orthonormal basis of the retained directions,
-            with shape (n_input_features_, r). The identity without
+            with shape (n_input_features, r). The identity without
             ``svd_rank``.
         _unnormalized_modes (numpy.ndarray): ``ur`` times the eigenvectors.
         n_samples_ (int): Number of rows of the data passed to ``fit``.

@@ -29,10 +29,10 @@ def drss(
         Tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]: A tuple containing the
         state transition matrix (A), control matrix (B), and measurement matrix (C).
 
-        A (numpy.ndarray): State transition matrix of shape (n, n).
-        B (numpy.ndarray): Control matrix of shape (n, p).
-        C (numpy.ndarray): Measurement matrix of shape (m, n). If m = 0, C is the
-            identity matrix.
+        - A (numpy.ndarray): State transition matrix of shape (n, n).
+        - B (numpy.ndarray): Control matrix of shape (n, p).
+        - C (numpy.ndarray): Measurement matrix of shape (m, n). If m = 0, C is the
+          identity matrix.
 
     """
 

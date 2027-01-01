@@ -55,23 +55,23 @@ class KDMD(BaseRegressor):
         n_input_features_ (int): Dimension of input features, i.e., the dimension
             of each sample.
         _snapshots (numpy.ndarray): Column-wise data matrix of shape
-            (n_input_features_, n_samples_).
+            (n_input_features, n_samples).
         _snapshots_shape (tuple): Shape of column-wise data matrix.
         _X (numpy.ndarray): Training features column-wise arranged, needed for
-            prediction. Shape is (n_input_features_, n_samples).
+            prediction. Shape is (n_input_features, n_samples).
         _Y (numpy.ndarray): Training target, column-wise arranged. Shape is
-            (n_input_features_, n_samples).
+            (n_input_features, n_samples).
         _coef_ (numpy.ndarray): Reduced Koopman state transition matrix of shape
             (svd_rank, svd_rank).
         _eigenvalues_ (numpy.ndarray): Koopman lambda of shape (svd_rank,).
         _eigenvectors_ (numpy.ndarray): Koopman eigenvectors of shape
             (svd_rank, svd_rank).
         _unnormalized_modes (numpy.ndarray): Koopman V of shape
-            (svd_rank, n_input_features_).
+            (n_input_features, svd_rank).
         _state_matrix_ (numpy.ndarray): Reduced Koopman state transition matrix
             of shape (svd_rank, svd_rank).
-        self.C (numpy.ndarray): Linear matrix that maps kernel product features
-            to eigenfunctions of shape (svd_rank, n_samples_).
+        _tmp_compute_psi_kdmd (numpy.ndarray): Linear matrix that maps kernel
+            product features to eigenfunctions of shape (svd_rank, n_samples).
     """
 
     def __init__(
@@ -232,7 +232,7 @@ class KDMD(BaseRegressor):
     @property
     def coef_(self):
         """
-        Getter property for the coef_ attribute.
+        Getter property for the ``coef_`` attribute.
 
         Returns:
             numpy.ndarray, shape (svd_rank, svd_rank)
@@ -244,7 +244,7 @@ class KDMD(BaseRegressor):
     @property
     def state_matrix_(self):
         """
-        Getter property for the state_matrix_ attribute.
+        Getter property for the ``state_matrix_`` attribute.
 
         Returns:
             numpy.ndarray, shape (svd_rank, svd_rank)
@@ -256,7 +256,7 @@ class KDMD(BaseRegressor):
     @property
     def eigenvalues_(self):
         """
-        Getter property for the eigenvalues_ attribute.
+        Getter property for the ``eigenvalues_`` attribute.
 
         Returns:
             numpy.ndarray, shape (svd_rank,)
@@ -268,7 +268,7 @@ class KDMD(BaseRegressor):
     @property
     def eigenvectors_(self):
         """
-        Getter property for the eigenvectors_ attribute.
+        Getter property for the ``eigenvectors_`` attribute.
 
         Returns:
             numpy.ndarray, shape (svd_rank, svd_rank)
@@ -283,7 +283,7 @@ class KDMD(BaseRegressor):
         Getter property for the unnormalized_modes attribute.
 
         Returns:
-            numpy.ndarray, shape (svd_rank, n_input_features_)
+            numpy.ndarray, shape (n_input_features, svd_rank)
                 Koopman unnormalized modes.
         """
         check_is_fitted(self, "_unnormalized_modes")
@@ -295,8 +295,8 @@ class KDMD(BaseRegressor):
         Getter property for the ur attribute.
 
         Returns:
-            numpy.ndarray, shape (n_samples_, n_input_features_)
-                Linear matrix that maps kernel product features to eigenfunctions.
+            numpy.ndarray, shape (n_input_features, svd_rank)
+                Linear matrix that maps phi(x) to the input features.
         """
         check_is_fitted(self, "_ur")
         return self._ur

@@ -215,8 +215,8 @@ class EDMD(BaseRegressor):
         The raw EDMD V with each column as one EDMD mode.
 
         This method checks if the regressor is fitted before returning the unnormalized
-            modes. Note that this will combined with the measurement matrix from the
-            observer to give you the true Koopman modes
+        modes. Note that this will be combined with the measurement matrix from the
+        observer to give you the true Koopman modes.
 
         Returns:
             numpy.ndarray: The unnormalized modes.

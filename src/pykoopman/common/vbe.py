@@ -14,7 +14,7 @@ class vbe:
     """
     1D viscous Burgers equation
 
-    u_t = -u*u_x + \nu u_{xx}
+    u_t = -u*u_x + nu*u_{xx}
 
     periodic B.C. PDE is solved using spectral methods
     """

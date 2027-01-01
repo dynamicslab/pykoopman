@@ -133,7 +133,7 @@ class CustomObservables(BaseObservables):
 
         Returns:
             x_transformed (array-like, shape (n_samples, n_output_features)): The
-                transformed data, i.e., the computed observables.
+            transformed data, i.e., the computed observables.
         """
         check_is_fitted(self, "n_input_features_")
         check_is_fitted(self, "n_output_features_")

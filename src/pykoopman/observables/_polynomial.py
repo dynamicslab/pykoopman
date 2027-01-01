@@ -129,8 +129,9 @@ class Polynomial(PolynomialFeatures, BaseObservables):
 
         Args:
             x (array-like or CSR/CSC sparse matrix): The data to transform, row by row.
-            The shape should be (n_samples, n_features). Prefer CSR over CSC for
-            sparse input (for speed), but CSC is required if the degree is 4 or higher.
+                The shape should be (n_samples, n_features). Prefer CSR over CSC for
+                sparse input (for speed), but CSC is required if the degree is 4 or
+                higher.
 
         Returns:
             xp (np.ndarray or CSR/CSC sparse matrix): The matrix of features, where
@@ -139,7 +140,7 @@ class Polynomial(PolynomialFeatures, BaseObservables):
 
         Raises:
             ValueError: If the input data is not valid or the shape of `x` does not
-            match training shape.
+                match training shape.
         """
         check_is_fitted(self, "n_input_features_")
 

@@ -19,18 +19,16 @@ class ModesSelectionPAD21(BaseAnalyzer):
     approximating the Koopman operator.
 
     See the following reference for more details:
-        Pan, S., Arnold-Medabalimi, N., & Duraisamy, K. (2021).
+        `Pan, S., Arnold-Medabalimi, N., & Duraisamy, K. (2021).
         Sparsity-promoting algorithms for the discovery of informative
-        Koopman-invariant subspaces. Journal of Fluid Mechanics, 917.
-        <https://www.cambridge.org/core/journals/journal-of-fluid-mechanics/
-        article/sparsitypromoting-algorithms-for-the-discovery-of-informative-
-        koopmaninvariant-subspaces/F52F03ED181023369A661EF09B57281A>
+        Koopman-invariant subspaces. Journal of Fluid Mechanics, 917, A18.
+        <https://doi.org/10.1017/jfm.2021.271>`_
 
     Parameters:
         model (Koopman): An instance of `pykoopman.koopman.Koopman`.
         validate_data_traj (list): A list of dictionaries that contains validation
             trajectories. Each dictionary has two keys: `t` and `x`, which correspond to
-             time stamps and data matrix.
+            time stamps and data matrix.
         truncation_threshold (float): When sweeping the `alpha` in the sparse linear
             regression solver over the data, we consider any term with an absolute
             coefficient smaller than the truncation threshold as zero. Default is 1e-3.
@@ -456,7 +454,7 @@ class ModesSelectionPAD21(BaseAnalyzer):
 
         Returns:
             pruned_model (PrunedKoopman): The pruned model with fewer Koopman V, but
-                similar accuracy.
+            similar accuracy.
         """
         sweep_bool_index = self.sweep_index_list[i_alpha]
         sweep_index = self.small_to_large_error_eigen_index[: self.L][sweep_bool_index]
