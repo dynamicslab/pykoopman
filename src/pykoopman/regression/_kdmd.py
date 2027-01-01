@@ -23,7 +23,7 @@ class KDMD(BaseRegressor):
 
     `Williams, M. O., Rowley, C. W., & Kevrekidis, I. G. (2014).
     "A kernel-based approach to data-driven Koopman spectral analysis."
-    arXiv preprint arXiv:1411.2260. <https://arxiv.org/pdf/1411.2260.pdf>`
+    arXiv preprint arXiv:1411.2260. <https://arxiv.org/pdf/1411.2260.pdf>`_
 
     Args:
         svd_rank (int): The rank for the truncation. If 0, the method computes
@@ -31,7 +31,7 @@ class KDMD(BaseRegressor):
             the method uses the argument for the truncation. If float between 0
             and 1, the rank is the number of the biggest singular values that
             are needed to reach the 'energy' specified by `svd_rank`. If -1,
-            the method does not compute truncation. Default is 0.
+            the method does not compute truncation. Default is 1.0.
         tlsq_rank (int): The rank for the truncation. If 0, the method does not
             compute any noise reduction. If positive number, the method uses the
             argument for the SVD truncation used in the TLSQ method.

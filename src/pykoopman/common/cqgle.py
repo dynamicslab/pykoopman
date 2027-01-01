@@ -31,7 +31,6 @@ class cqgle:
         sigma (float): Parameter sigma.
         gamma (float): Parameter gamma.
         k (numpy.ndarray): Wave numbers.
-        dk (float): Wave number spacing.
 
     Methods:
         sys(t, x, u): System dynamics function.

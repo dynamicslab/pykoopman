@@ -30,18 +30,13 @@ class DMDc(BaseRegressor):
         n_control_features_ (int): Dimension of input control signal.
         coef_ (numpy.ndarray): Weight vectors of the regression problem. Corresponds
             to either [A] or [A,B].
-        state_matrix_ (numpy.ndarray): Identified state transition matrix A of the
-            underlying system.
-        control_matrix_ (numpy.ndarray): Identified control matrix B of the underlying
-            system.
-        reduced_state_matrix_ (numpy.ndarray): Reduced state transition matrix.
-        reduced_control_matrix_ (numpy.ndarray): Reduced control matrix.
+        state_matrix_ (numpy.ndarray): Reduced state transition matrix: the identified
+            matrix A of the underlying system, projected onto ``ur``.
+        control_matrix_ (numpy.ndarray): Reduced control matrix: the identified matrix
+            B of the underlying system, projected onto ``ur``.
         eigenvalues_ (numpy.ndarray): DMD lamda.
         unnormalized_modes (numpy.ndarray): DMD V.
-        projection_matrix_ (numpy.ndarray): Projection matrix into low-dimensional
-            subspace.
-        projection_matrix_output_ (numpy.ndarray): Projection matrix into
-            low-dimensional subspace.
+        ur (numpy.ndarray): Projection matrix into low-dimensional subspace.
         eigenvectors_ (numpy.ndarray): DMD eigenvectors.
 
     Example:

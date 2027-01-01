@@ -103,7 +103,7 @@ class PrunedKoopman:
 
         Parameters
         ----------
-        x : numpy.ndarray
+        x_col : numpy.ndarray
             System state `x` in column-wise
 
         Returns

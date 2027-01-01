@@ -13,7 +13,7 @@ class ks:
     """
     Solving 1D KS equation
 
-    u_t = -u*u_x + u_{xx} + nu*u_{xxxx}
+    u_t = -u*u_x - u_{xx} - nu*u_{xxxx}
 
     Periodic B.C. between 0 and 2*pi. This PDE is solved
     using spectral methods.

@@ -47,13 +47,11 @@ class PyDMDRegressor(BaseRegressor):
         n_samples_ (int): Number of samples.
         n_input_features_ (int): Number of features, i.e., the dimension of phi.
         _unnormalized_modes (ndarray): Raw DMD V with each column as one DMD mode.
-        _state_matrix_ (ndarray): DMD state transition matrix.
-        _reduced_state_matrix_ (ndarray): Reduced DMD state transition matrix.
+        _state_matrix_ (ndarray): Reduced DMD state transition matrix.
         _eigenvalues_ (ndarray): Identified Koopman lambda.
         _eigenvectors_ (ndarray): Identified Koopman eigenvectors.
         _coef_ (ndarray): Weight vectors of the regression problem. Corresponds to
             either [A] or [A,B].
-        C (ndarray): Matrix that maps psi to the input features.
     """
 
     def __init__(self, regressor, tikhonov_regularization=None):
