@@ -32,10 +32,17 @@ extensions = [
 apidoc_module_dir = f"../src/{project}"
 apidoc_excluded_paths = ["tests"]
 apidoc_toc_file = False
+# On the first API page, list the sub-packages without all of their methods.
+apidoc_extra_args = ["--maxdepth", "1"]
 
 autodoc_default_options = {"members": True}
 autodoc_member_order = "bysource"
-autoclass_content = "init"
+# Show the docstring of the class, which explains the method, and the one of __init__.
+autoclass_content = "both"
+# Show np.logspace(-3, 1, 100) in a signature, not the 100 numbers.
+autodoc_preserve_defaults = True
+# Many "Returns:" sections begin with the name of the value, which is not its type.
+napoleon_use_rtype = False
 
 language = "en"
 
@@ -101,6 +108,14 @@ def parse_class_attributes_section(self, section):
 
 
 GoogleDocstring._parse_class_attributes_section = parse_class_attributes_section
+
+
+# The default would describe every method in a "Methods:" section a second time.
+def parse_methods_section(self, section):
+    return self._format_fields("Methods", self._consume_fields(parse_type=False))
+
+
+GoogleDocstring._parse_methods_section = parse_methods_section
 
 
 def patched_parse(self):
