@@ -1,4 +1,53 @@
-.. include:: ../README.rst
+PyKoopman
+=========
+
+**PyKoopman** is a Python package for computing data-driven approximations to the
+Koopman operator, the infinite-dimensional linear operator that governs how
+measurement functions of a nonlinear dynamical system evolve in time. A model
+combines *observables*, a set of functions that spans a finite-dimensional
+subspace, with a *regressor*, which finds the best fit of the operator on that
+subspace. As with a scikit-learn model, you create a ``Koopman`` or
+``KoopmanContinuous`` object and fit it to data.
+
+The source code is on `GitHub <https://github.com/dynamicslab/pykoopman>`__, and
+the releases are on `PyPI <https://pypi.org/project/pykoopman/>`__.
+
+Installation
+------------
+
+PyKoopman works only with Python 3.11. In an environment with this version, run
+
+.. code-block:: bash
+
+    pip install pykoopman
+
+The `installation section of the README
+<https://github.com/dynamicslab/pykoopman#installation>`__ explains how to create
+such an environment, how to install from source to run the tutorials, and what to
+do if something goes wrong.
+
+Citing PyKoopman
+----------------
+
+If you use PyKoopman in your work, please cite the `paper in the Journal of Open
+Source Software <https://doi.org/10.21105/joss.05881>`__:
+
+.. code-block:: bibtex
+
+    @article{Pan2024,
+      author = {Shaowu Pan and Eurika Kaiser and Brian M. de Silva and
+                J. Nathan Kutz and Steven L. Brunton},
+      title = {PyKoopman: A Python Package for Data-Driven Approximation
+               of the Koopman Operator},
+      journal = {Journal of Open Source Software},
+      publisher = {The Open Journal},
+      year = {2024},
+      volume = {9},
+      number = {94},
+      pages = {5881},
+      doi = {10.21105/joss.05881},
+      url = {https://doi.org/10.21105/joss.05881}
+    }
 
 .. toctree::
     :maxdepth: 0
