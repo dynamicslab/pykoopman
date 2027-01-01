@@ -29,7 +29,7 @@ extensions = [
     "sphinx.ext.intersphinx",
 ]
 
-apidoc_module_dir = f"../{project}"
+apidoc_module_dir = f"../src/{project}"
 apidoc_excluded_paths = ["tests"]
 apidoc_toc_file = False
 
